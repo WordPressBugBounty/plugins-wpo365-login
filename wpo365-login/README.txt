@@ -3,7 +3,7 @@ Contributors: wpo365
 Tags: Microsoft, SSO, PowerBI, SharePoint, Email
 Requires at least: 5.0
 Tested up to: 7.1
-Stable tag: 45.0
+Stable tag: 45.1
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -236,6 +236,10 @@ Please check out [our online FAQs](https://docs.wpo365.com/category/26-support) 
 
 == Upgrade Notice ==
 
+= v45.1 =
+
+"Require login for the Media Folder" is available again on multisite networks. Update the WPO365 premium plugin too, then switch the option off and on again on networks that still have it switched on, and review the WPO365 health messages.
+
 = v45.0 =
 
 Security release: update premium plugins too and review WPO365 health messages. Graph endpoints may need allow-listing, app-only uploads are dropped, wp-config license keys move to the database, the Firebase\JWT option is gone (Hybrid Flow: run self-test) and Media Folder login is off on multisite.
@@ -245,6 +249,29 @@ Please check the [online change log](https://www.wpo365.com/change-log/) for upg
 == Changelog ==
 
 Also available [online](https://www.wpo365.com/change-log/).
+
+= v45.1 =
+
+* Security: Hardened how WPO365 processes the mail authorization response. [LOGIN, GRAPH MAILER]
+* Security: While "Skip NONCE verification" is turned on for a website that uses the OpenID Connect Hybrid Flow, WPO365 now shows a warning that the website must be considered vulnerable to replay attacks. [LOGIN]
+* Security: Fixed a cross-site scripting (XSS) vulnerability affecting the premium mail Log. [MAIL]
+* Security: Hardened "Require login for the Media Folder": The access cookie is now signed with a per-site secret, it no longer contains sensitive information, and is only issued while the feature is switched on. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Security: If you use "Require login for the Media Folder" on an Apache website that relies on .htaccess for access control, please disable and then re-enable the option on the plugin's "Roles + Access" configuration page after updating, to apply an important update to the .htaccess access rules. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Security: Requests for Media Library items protected by "Require login for the Media Folder" are now only handled by an active WPO365 premium plugin, never by an inactive (possibly outdated) one that is merely installed. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Security: Hardened how WPO365 checks the requested path of a Media Library item while "Require login for the Media Folder" is switched on. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Security: While "Require login for the Media Folder" is switched on, WPO365 now shows a warning in the WordPress admin if the premium plugin that provides it has not yet been updated, so that the security improvements that are available with version 45.1 are fully applied. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Security: "Require login for the Media Folder" now blocks requests for certain files in the uploads folder, such as PHP files and hidden files (e.g. .htaccess), so that their contents can no longer be downloaded. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Feature: "Require login for the Media Folder" is now available on WordPress multisite networks, both with subdirectories and with subdomains. Each site's own settings (and in dedicated mode, its own on/off switch) apply to its files. Existing networks that still have the option switched on must disable and then re-enable the option on the plugin's "Roles + Access" configuration page after updating. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Change: While "Require login for the Media Folder" is switched on but no active WPO365 premium plugin provides it, Media Library items are no longer protected, and WPO365 shows a warning in the WordPress admin. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Improvement: WPO365 now shows a warning in the WordPress admin when "Require login for the Media Folder" is switched on but its rules are not applied, e.g. after importing a configuration. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Improvement: When a sign-in fails with "Your login might be tampered with", WPO365 now logs why the sign-in could not be verified (e.g. the sign-in link had been used before, or was not created by this website), to help find caching and server configuration issues. [LOGIN]
+* Fix: When a WordPress session expires, the "Session expired" prompt now always appears, instead of the website's home page opening in the popup window. [LOGIN]
+* Fix: Single sign-on inside Microsoft Teams (silent authentication) failed since version 45.0. It now bypasses the nonce check in a safe way and also works with Redirect URI's "strict mode". [LOGIN]
+* Fix: Deactivating WPO365 | LOGIN now switches "Require login for the Media Folder" off and removes its .htaccess rules, instead of leaving the rules behind and causing a critical error for requests for Media Library items. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Fix: An updated "Secure Download Mode" now takes effect for Media Library items the next time a user signs in or opens a page while signed in, instead of only after switching "Require login for the Media Folder" off and on again. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Fix: A Microsoft 365 app no longer shows "A deprecated version of a Microsoft 365 (Embed) App has been detected" when the premium plugin is up to date but WPO365's cached list of active plugins was outdated. If the plugin is really outdated, only administrators see the details; other visitors see a short notice. [LOGIN]
+* Fix: On WordPress multisite networks, activating, deactivating or updating a WPO365 premium plugin network-wide now refreshes every site's list of active premium plugins, so that the premium options appear in each site's configuration. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Fix: For a "Government GCC (High)" tenant, WPO365 now sends its requests to Microsoft Graph (e.g. to retrieve a user's attributes, group memberships or profile picture) to graph.microsoft.us instead of graph.microsoft.com, where they failed with "SecurityTokenInvalidCloudInstanceException". [LOGIN]
 
 = v45.0 =
 

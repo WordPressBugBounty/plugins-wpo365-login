@@ -3,7 +3,7 @@
  *  Plugin Name: WPO365 | LOGIN
  *  Plugin URI: https://wordpress.org/plugins/wpo365-login
  *  Description: Seamless Microsoft Entra | Ext. ID | B2C | M365 Integration for WordPress. For SSO, Mail, Roles, Access, Sync, Copilot, SharePoint, PowerBI.
- *  Version: 45.0
+ *  Version: 45.1
  *  Author: marco@wpo365.com
  *  Author URI: https://www.wpo365.com
  *  License: GPL2+
@@ -93,7 +93,7 @@ if ( ! class_exists( '\Wpo\Login' ) ) {
 			$this->load_gutenberg_blocks();
 			$has_route = Router_Service::has_route();
 
-			if ( ! Options_Service::get_global_boolean_var( 'no_sso', false ) && ! $has_route ) {
+			if ( ! Options_Service::get_global_boolean_var( 'no_sso' ) && ! $has_route ) {
 
 				// Note that login_init runs after init on the login page.
 				if ( doing_action( 'login_init' ) ) {
@@ -135,7 +135,7 @@ if ( ! class_exists( '\Wpo\Login' ) ) {
 			$request_service          = Request_Service::get_instance();
 			$request                  = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
 			$request_log              = $request->get_item( 'request_log' );
-			$request_log['debug_log'] = Options_Service::get_global_boolean_var( 'debug_log', false );
+			$request_log['debug_log'] = Options_Service::get_global_boolean_var( 'debug_log' );
 			$request->set_item( 'request_log', $request_log );
 		}
 
@@ -206,6 +206,41 @@ if ( ! class_exists( '\Wpo\Login' ) ) {
 							'wpo_sync_v2_unscheduled'
 						)
 					);
+				}
+			);
+
+			// Switch "Require login for the Media Folder" off and remove its .htaccess rules: they route media requests
+			// to this plugin's proxy, which can't apply the feature while this plugin is inactive. Then delete the
+			// fast-path cache files (the wpo365_mlda_key option is removed by the %wpo365% sweep above, the shared-mode
+			// network key here). The directory is network-wide, so one pass covers every site.
+			register_deactivation_hook(
+				__FILE__,
+				function () {
+					// The file Secure_Download_Service::write_htaccess() writes; only rewritten when WPO365's block holds rules.
+					$htaccess = trailingslashit( ABSPATH ) . '.htaccess';
+
+					if ( is_readable( $htaccess ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_readable
+						$contents = file_get_contents( $htaccess ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+
+						if ( $contents !== false && preg_match( '/# BEGIN WPO365(.*?)# END WPO365/s', $contents, $matches ) && strpos( $matches[1], 'RewriteRule' ) !== false ) {
+
+							// Not loaded during e.g. a WP-CLI deactivation.
+							if ( ! function_exists( 'insert_with_markers' ) ) {
+								require_once ABSPATH . 'wp-admin/includes/misc.php';
+							}
+
+							insert_with_markers( $htaccess, 'WPO365', array() );
+						}
+					}
+
+					if ( Options_Service::get_global_boolean_var( 'block_direct_media_access' ) ) {
+						Options_Service::add_update_option( 'block_direct_media_access', false );
+					}
+
+					\Wpo\Core\Secure_Download_Handler::delete_cache_files();
+
+					// Secure_Download_Service::NETWORK_KEY_OPTION (premium).
+					delete_site_option( 'wpo365_mlda_network_key' );
 				}
 			);
 

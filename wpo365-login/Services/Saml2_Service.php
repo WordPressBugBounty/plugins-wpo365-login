@@ -499,7 +499,7 @@ if ( ! class_exists( '\Wpo\Services\Saml2_Service' ) ) {
 		}
 
 		/**
-		 * Between version 25.0 and WI-304 the default SAML 2.0 Single Logout Service URL was saved as
+		 * From version 25.0 until 40.3 the default SAML 2.0 Single Logout Service URL was saved as
 		 * ".../wp-login.php&action=loggedout". Repairs a URL whose query string starts with "&" instead of "?".
 		 *
 		 * @since   45.0

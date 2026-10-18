@@ -87,7 +87,7 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 			 *
 			 * Cause (b) applies to every endpoint once the app identified itself, because then the mode comes
 			 * from the app's own configuration. For an app that did not - a deprecated [pintra] shortcode app,
-			 * or a bundle that predates WI-416-6 - it applies only to the endpoints whose apps set the
+			 * or an app bundle older than 45.0 - it applies only to the endpoints whose apps set the
 			 * "application" body parameter from their configuration, because elsewhere it cannot be trusted.
 			 */
 			$refused_reason = '';
@@ -483,7 +483,9 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 			$graph_version = empty( $graph_version ) || $graph_version === 'current'
 				? 'v1.0'
 				: 'beta';
-			$url           = sprintf( 'https://graph.microsoft.com/%s/$batch', $graph_version );
+			$tld           = Options_Service::get_aad_option( 'tld' );
+			$tld           = ! empty( $tld ) ? $tld : '.com';
+			$url           = sprintf( 'https://graph.microsoft%s/%s/$batch', $tld, $graph_version );
 
 			if ( ! empty( $refused_reason ) ) {
 				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $refused_reason ) );

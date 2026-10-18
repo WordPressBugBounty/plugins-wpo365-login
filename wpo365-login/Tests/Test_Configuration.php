@@ -222,5 +222,27 @@ if ( ! class_exists( '\Wpo\Tests\Test_Configuration' ) ) {
 
 			return $test_result;
 		}
+
+		public function test_media_folder_cache_writable() {
+
+			// The cache directory is network-wide, so on a multisite network the answer is the same for every site.
+			if (
+				! Options_Service::get_global_boolean_var( 'block_direct_media_access' )
+				|| ! method_exists( '\Wpo\Services\Secure_Download_Service', 'cache_is_writable' )
+			) {
+				return;
+			}
+
+			$test_result         = new Test_Result( 'Media Folder protection can cache its signing key', Test_Result::CAPABILITY_CONFIG, Test_Result::SEVERITY_LOW );
+			$test_result->passed = true;
+
+			if ( ! \Wpo\Services\Secure_Download_Service::cache_is_writable() ) {
+				$test_result->passed    = false;
+				$test_result->message   = '"Require login for the Media Folder" is active but WPO365 cannot write to the <i>wp-content</i> folder to cache its signing key, so every protected download loads WordPress in full. Your files stay protected, but to restore performance please make the <i>wp-content</i> folder writable.';
+				$test_result->more_info = 'https://docs.wpo365.com/article/229-require-login-for-the-wordpress-media-folder';
+			}
+
+			return $test_result;
+		}
 	}
 }

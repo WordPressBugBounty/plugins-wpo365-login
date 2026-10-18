@@ -59,7 +59,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 				// Graph mailer
 
-				if ( Options_Service::get_global_boolean_var( 'use_graph_mailer', false ) ) {
+				if ( Options_Service::get_global_boolean_var( 'use_graph_mailer' ) ) {
 					add_action( 'wp_ajax_wpo365_send_test_mail', '\Wpo\Services\Ajax_Service::send_test_mail' );
 					add_action( 'wp_ajax_wpo365_get_mail_authorization_url', '\Wpo\Services\Ajax_Service::get_mail_authorization_url' );
 					add_action( 'wp_ajax_wpo365_get_mail_auth_configuration', '\Wpo\Services\Ajax_Service::get_mail_auth_configuration' );
@@ -79,7 +79,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 				// New User Service
 
-				if ( class_exists( '\Wpo\Services\New_User_Service' ) && ! Options_Service::get_global_boolean_var( 'hide_new_user_app', false ) ) {
+				if ( class_exists( '\Wpo\Services\New_User_Service' ) && ! Options_Service::get_global_boolean_var( 'hide_new_user_app' ) ) {
 					add_action( 'admin_footer', '\Wpo\Services\New_User_Service::enqueue_newuser_script', 10, 0 );
 					add_action( 'wp_ajax_wpo365_lookup_user', '\Wpo\Services\New_User_Service::lookup_user' );
 					add_action( 'wp_ajax_wpo365_save_newuser_config', '\Wpo\Services\New_User_Service::save_newuser_config' );
@@ -94,9 +94,9 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 				// User sync / scim.
 
-				if ( Options_Service::get_global_boolean_var( 'enable_user_sync', false ) || Options_Service::get_global_boolean_var( 'enable_scim', false ) ) {
+				if ( Options_Service::get_global_boolean_var( 'enable_user_sync' ) || Options_Service::get_global_boolean_var( 'enable_scim' ) ) {
 
-					if ( Options_Service::get_global_boolean_var( 'enable_user_sync', false ) && class_exists( '\Wpo\Sync\SyncV2_Service' ) ) {
+					if ( Options_Service::get_global_boolean_var( 'enable_user_sync' ) && class_exists( '\Wpo\Sync\SyncV2_Service' ) ) {
 						add_filter( 'manage_users_columns', '\Wpo\Sync\SyncV2_Service::register_users_sync_columns', 10 );
 						add_filter( 'manage_users_custom_column', '\Wpo\Sync\SyncV2_Service::render_users_sync_columns', 10, 3 );
 						add_action( 'wp_ajax_wpo365_test_sync_query', '\Wpo\Sync\SyncV2_Service::test_sync_query' );
@@ -108,7 +108,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 						add_filter( 'manage_users_custom_column', '\Wpo\Services\User_Reactivation_Service::render_users_sync_columns', 10, 3 );
 						add_filter( 'bulk_actions-users', '\Wpo\Services\User_Reactivation_Service::users_sync_bulk_actions', 10, 1 );
 						add_filter( 'handle_bulk_actions-users', '\Wpo\Services\User_Reactivation_Service::users_sync_bulk_actions_handler', 10, 3 );
-					} elseif ( Options_Service::get_global_boolean_var( 'enable_user_sync', false ) ) {
+					} elseif ( Options_Service::get_global_boolean_var( 'enable_user_sync' ) ) {
 
 						if ( method_exists( '\Wpo\Sync\SyncV2_Service', 'reactivate_user' ) ) {
 							add_action( 'admin_init', '\Wpo\Sync\SyncV2_Service::reactivate_user', 10, 0 );
@@ -123,7 +123,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 				// WP to AAD
 
-				if ( ( Options_Service::get_global_boolean_var( 'use_b2c', false ) || Options_Service::get_global_boolean_var( 'use_ciam', false ) ) && class_exists( '\Wpo\Services\Wp_To_Aad_Create_Update_Service' ) ) {
+				if ( ( Options_Service::get_global_boolean_var( 'use_b2c' ) || Options_Service::get_global_boolean_var( 'use_ciam' ) ) && class_exists( '\Wpo\Services\Wp_To_Aad_Create_Update_Service' ) ) {
 					add_action( 'admin_init', '\Wpo\Services\Wp_To_Aad_Create_Update_Service::send_to_azure', 10, 0 );
 					add_filter( 'manage_users_columns', '\Wpo\Services\Wp_To_Aad_Create_Update_Service::register_users_sync_wp_to_aad_columns', 10 );
 					add_filter( 'manage_users_custom_column', '\Wpo\Services\Wp_To_Aad_Create_Update_Service::render_users_sync_wp_to_aad_columns', 10, 3 );
@@ -141,6 +141,12 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				// Warn about configuration options that are no longer supported.
 				Compatibility_Helpers::check_deprecated_graph_options();
 				Compatibility_Helpers::check_unsupported_media_folder_protection();
+				Compatibility_Helpers::check_media_folder_rules_not_applied();
+				Compatibility_Helpers::check_media_folder_cache_writable();
+				Compatibility_Helpers::check_media_proxy_reached_while_off();
+				Compatibility_Helpers::check_outdated_media_folder_service();
+				Compatibility_Helpers::check_media_folder_without_premium();
+				Compatibility_Helpers::check_skip_nonce_verification();
 
 				// Ensure WP Cron job to check for each registered application whether its secret will epxire soon is added.
 
@@ -197,7 +203,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 			// Auth.-only
 			if ( class_exists( '\Wpo\Services\Auth_Only_Service' ) ) {
-				$scenario = Options_Service::get_global_string_var( 'auth_scenario', false );
+				$scenario = Options_Service::get_global_string_var( 'auth_scenario' );
 
 				if ( $scenario === 'internetAuthOnly' || $scenario === 'intranetAuthOnly' ) {
 					add_filter( 'wpo365/cookie/redirect', '\Wpo\Services\Auth_Only_Service::cookie_redirect', 10 );
@@ -219,7 +225,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				add_action( 'wpo365/sync/before', '\Wpo\Sync\Sync_Helpers::schedule_user_sync_monitor', 10, 1 );
 			}
 
-			if ( ( Options_Service::get_global_boolean_var( 'use_b2c', false ) || Options_Service::get_global_boolean_var( 'use_ciam', false ) ) ) {
+			if ( ( Options_Service::get_global_boolean_var( 'use_b2c' ) || Options_Service::get_global_boolean_var( 'use_ciam' ) ) ) {
 
 				if ( class_exists( '\Wpo\Sync\Sync_Wp_To_Aad_Service' ) ) {
 					add_action( 'wpo_sync_wp_to_aad_start', '\Wpo\Sync\Sync_Wp_To_Aad_Service::sync_users', 10, 1 );
@@ -235,7 +241,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				add_filter( 'register_url', '\Wpo\Services\Id_Token_Service_B2c::get_registration_url', 10, 1 );
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'use_b2c', false ) && class_exists( '\Wpo\Services\B2c_Embedded_Service' ) ) {
+			if ( Options_Service::get_global_boolean_var( 'use_b2c' ) && class_exists( '\Wpo\Services\B2c_Embedded_Service' ) ) {
 				add_action( 'init', 'Wpo\Services\B2c_Embedded_Service::ensure_b2c_embedded_short_code' );
 			}
 
@@ -262,7 +268,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			add_action( 'wp_ajax_cors_proxy', '\Wpo\Services\Ajax_Service::cors_proxy' );
 
 			// Register custom post meta for Audiences
-			if ( Options_Service::get_global_boolean_var( 'enable_audiences', false ) && class_exists( '\Wpo\Services\Audiences_Service' ) ) {
+			if ( Options_Service::get_global_boolean_var( 'enable_audiences' ) && class_exists( '\Wpo\Services\Audiences_Service' ) ) {
 
 				// Filters
 				if ( method_exists( '\Wpo\Services\Audiences_Service', 'register_posts_audiences_column' ) ) {
@@ -308,7 +314,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 					}
 				);
 
-				if ( Options_Service::get_global_boolean_var( 'enable_audiences_rest', false ) ) {
+				if ( Options_Service::get_global_boolean_var( 'enable_audiences_rest' ) ) {
 
 					$post_types = get_post_types();
 
@@ -323,12 +329,18 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			add_action( 'shutdown', '\Wpo\Services\Request_Service::shutdown', PHP_INT_MAX );
 
 			// Add pintraredirectjs if use for Teams (or "loading" template / client-side redirect) has been enabled
-			if ( Options_Service::get_global_boolean_var( 'use_teams', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'use_teams' ) ) {
 				add_action( 'wp_enqueue_scripts', '\Wpo\Core\Script_Helpers::enqueue_pintra_redirect', 10, 0 );
 			}
 
 			add_action( 'login_enqueue_scripts', '\Wpo\Core\Script_Helpers::enqueue_pintra_redirect', 10, 0 );
 			add_action( 'admin_enqueue_scripts', '\Wpo\Core\Script_Helpers::enqueue_wizard', 10, 0 );
+
+			// When a session expires, WordPress then shows "Session expired" with a link that opens the login page in a new tab,
+			// instead of the login page in an iframe - where signing in with Microsoft cannot work.
+			if ( ! Options_Service::get_global_boolean_var( 'no_sso' ) ) {
+				add_filter( 'wp_auth_check_same_domain', '__return_false', 99 );
+			}
 			add_filter( 'script_loader_tag', '\Wpo\Core\Script_Helpers::custom_script_loading', 10, 3 );
 
 			// Add safe style css
@@ -374,7 +386,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			}
 
 			// Init the custom REST API for PINTRA
-			if ( class_exists( '\Wpo\Graph\Controller' ) && Options_Service::get_global_boolean_var( 'enable_graph_api', false ) ) {
+			if ( class_exists( '\Wpo\Graph\Controller' ) && Options_Service::get_global_boolean_var( 'enable_graph_api' ) ) {
 				add_action(
 					'rest_api_init',
 					function () {
@@ -385,12 +397,12 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			}
 
 			// Enable X-WP-NONCE (cookies) protection for WordPress REST API
-			if ( Options_Service::get_global_boolean_var( 'use_wp_rest_cookies', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'use_wp_rest_cookies' ) ) {
 				add_filter( 'rest_authentication_errors', '\Wpo\Services\Rest_Authentication_Service_Cookies::authenticate_request', 10, 1 );
 			}
 
 			// Enable Entra ID protection for WordPress REST API
-			if ( class_exists( '\Wpo\Services\Rest_Authentication_Service_Aad' ) && Options_Service::get_global_boolean_var( 'use_wp_rest_aad', false ) ) {
+			if ( class_exists( '\Wpo\Services\Rest_Authentication_Service_Aad' ) && Options_Service::get_global_boolean_var( 'use_wp_rest_aad' ) ) {
 				add_filter( 'rest_authentication_errors', '\Wpo\Services\Rest_Authentication_Service_Aad::authenticate_request', 10, 1 );
 			}
 
@@ -421,15 +433,15 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				add_action( 'wp_authenticate', '\Wpo\Services\Authentication_Service::is_deactivated', 10, 1 );
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'enable_scim', false ) && method_exists( '\Wpo\Services\Scim_Service', 'register_routes' ) ) {
+			if ( Options_Service::get_global_boolean_var( 'enable_scim' ) && method_exists( '\Wpo\Services\Scim_Service', 'register_routes' ) ) {
 				add_action( 'rest_api_init', '\Wpo\Services\Scim_Service::register_routes' );
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'use_graph_mailer', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'use_graph_mailer' ) ) {
 				add_action( 'phpmailer_init', '\Wpo\Mail\Mailer::init', PHP_INT_MAX );
 				add_filter( 'wp_mail_from', '\Wpo\Mail\Mailer::mail_from', 10, 1 );
 
-				if ( Options_Service::get_global_boolean_var( 'mail_log', false ) && method_exists( '\Wpo\Mail\Mail_Db', 'add_mail_log' ) ) {
+				if ( Options_Service::get_global_boolean_var( 'mail_log' ) && method_exists( '\Wpo\Mail\Mail_Db', 'add_mail_log' ) ) {
 					add_filter( 'wp_mail', '\Wpo\Mail\Mail_Db::add_mail_log', 10, 1 );
 				}
 
@@ -448,7 +460,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				}
 
 				// Admin menu bar notifications
-				if ( Options_Service::get_global_boolean_var( 'mail_staging_mode', false ) && class_exists( '\Wpo\Mail\Mail_Notifications' ) ) {
+				if ( Options_Service::get_global_boolean_var( 'mail_staging_mode' ) && class_exists( '\Wpo\Mail\Mail_Notifications' ) ) {
 					add_action( 'admin_bar_menu', '\Wpo\Mail\Mail_Notifications::staging_mode_active', 100 );
 					add_action( 'wp_enqueue_scripts', '\Wpo\Core\Script_Helpers::add_admin_bar_styles' );
 					add_action( 'admin_enqueue_scripts', '\Wpo\Core\Script_Helpers::add_admin_bar_styles' );
@@ -498,13 +510,13 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				add_filter( 'send_email_change_email', '\Wpo\Services\User_Details_Service::prevent_send_email_change_email' );
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'prevent_send_password_change_email', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'prevent_send_password_change_email' ) ) {
 				remove_all_actions( 'after_password_reset' );
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'use_avatar', false ) && class_exists( '\Wpo\Services\Avatar_Service' ) ) {
+			if ( Options_Service::get_global_boolean_var( 'use_avatar' ) && class_exists( '\Wpo\Services\Avatar_Service' ) ) {
 				// Replace avatar with O365 avatar (if available)
-				$avatar_hook_priority = Options_Service::get_global_numeric_var( 'avatar_hook_priority', false );
+				$avatar_hook_priority = Options_Service::get_global_numeric_var( 'avatar_hook_priority' );
 				$avatar_hook_priority = $avatar_hook_priority > 0 ? $avatar_hook_priority : 1;
 
 				add_filter( 'pre_get_avatar', '__return_null', PHP_INT_MAX, 3 );
@@ -516,13 +528,13 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				}
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'new_usr_send_mail_custom', false ) && class_exists( '\Wpo\Services\Mail_Notifications_Service' ) ) {
+			if ( Options_Service::get_global_boolean_var( 'new_usr_send_mail_custom' ) && class_exists( '\Wpo\Services\Mail_Notifications_Service' ) ) {
 				// Filter to change the new user email notification
 				add_filter( 'wp_new_user_notification_email', '\Wpo\Services\Mail_Notifications_Service::new_user_notification_email', 99, 3 );
 			}
 
 			// Suppress new user notifications when the user is created through WPO365 and the notification is not explicitely enabled
-			if ( ! Options_Service::get_global_boolean_var( 'new_usr_send_mail', false ) ) {
+			if ( ! Options_Service::get_global_boolean_var( 'new_usr_send_mail' ) ) {
 				add_filter(
 					'wp_send_new_user_notification_to_user',
 					function () {
@@ -546,8 +558,14 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				);
 			}
 
-			if ( Options_Service::get_global_boolean_var( 'new_usr_send_mail_admin_only', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'new_usr_send_mail_admin_only' ) ) {
 				add_filter( 'wp_send_new_user_notification_to_user', '__return_false' );
+			}
+
+			// Lets a user's Microsoft Teams tokens be used again after signing out. Priority 0, because the next wp_logout hooks may redirect and exit.
+			if ( Options_Service::get_global_boolean_var( 'use_teams' ) ) {
+				add_action( 'wp_logout', '\Wpo\Services\Teams_Token_Service::clear_token', 0, 1 );
+				add_action( 'clear_auth_cookie', '\Wpo\Services\Teams_Token_Service::clear_token', 10, 0 );
 			}
 
 			// Must be added before the next wp_logout hook
@@ -575,7 +593,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			add_action( 'upgrader_process_complete', '\Wpo\Core\Extensions_Helpers::plugin_updated', 10, 2 );
 
 			// To collect Insights
-			if ( Options_Service::get_global_boolean_var( 'insights_enabled', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'insights_enabled' ) ) {
 				add_action( 'user_register', '\Wpo\Insights\Event_Service::user_created__handler', 10, 1 );
 				add_action( 'wpo365/user/created/fail', '\Wpo\Insights\Event_Service::user_created_fail__handler', 10, 1 );
 				add_action( 'set_logged_in_cookie', '\Wpo\Insights\Event_Service::user_loggedin__handler', 10, 6 );
@@ -591,7 +609,7 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			}
 
 			// To collect cURL logging
-			if ( Options_Service::get_global_boolean_var( 'curl_logging_enabled', false ) ) {
+			if ( Options_Service::get_global_boolean_var( 'curl_logging_enabled' ) ) {
 				add_action( 'http_api_curl', '\Wpo\Services\Log_Service::enable_curl_logging', 10, 3 );
 			}
 
@@ -603,12 +621,12 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			add_filter( 'http_response', '\Wpo\Core\Url_Helpers::maybe_recover_from_microsoft_tls_404', 10, 3 );
 
 			// To exit whenever the username entered is not in the WPO_ADMINS list
-			if ( Options_Service::get_global_boolean_var( 'prevent_non_admin_login', false ) && defined( 'WPO_ADMINS' ) ) {
+			if ( Options_Service::get_global_boolean_var( 'prevent_non_admin_login' ) && defined( 'WPO_ADMINS' ) ) {
 				add_filter( 'authenticate', '\Wpo\Core\Permissions_Helpers::is_wpo_admin', 1, 3 );
 			}
 
 			// To add users to a new subsite (WPMU)
-			if ( is_multisite() && Options_Service::get_global_boolean_var( 'mu_add_user_to_all_sites', false ) && method_exists( '\Wpo\Services\User_Create_Update_Service', 'wpmu_add_users_to_blog' ) ) {
+			if ( is_multisite() && Options_Service::get_global_boolean_var( 'mu_add_user_to_all_sites' ) && method_exists( '\Wpo\Services\User_Create_Update_Service', 'wpmu_add_users_to_blog' ) ) {
 				add_action( 'wp_initialize_site', '\Wpo\Services\User_Create_Update_Service::wpmu_add_users_to_blog', 10, 2 );
 			}
 
