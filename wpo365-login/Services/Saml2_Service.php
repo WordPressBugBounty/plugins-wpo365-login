@@ -3,9 +3,9 @@
 namespace Wpo\Services;
 
 use WP_Error;
+use Wpo\Core\Compatibility_Helpers;
 use Wpo\Core\Url_Helpers;
 use Wpo\Core\WordPress_Helpers;
-use Wpo\Core\Wpmu_Helpers;
 use Wpo\Services\Authentication_Service;
 use Wpo\Services\Error_Service;
 use Wpo\Services\Log_Service;
@@ -17,6 +17,12 @@ if ( ! class_exists( '\Wpo\Services\Saml2_Service' ) ) {
 
 	class Saml2_Service {
 
+		/**
+		 * Set to true once the table of used SAML assertions has been confirmed to exist in the current request.
+		 *
+		 * @var bool
+		 */
+		private static $assertions_table_ready = false;
 
 		/**
 		 * Iniates a SAML 2.0 request and redirects the user to the IdP.
@@ -295,41 +301,102 @@ if ( ! class_exists( '\Wpo\Services\Saml2_Service' ) ) {
 			return $settings;
 		}
 
-		public static function check_message_id( $message_id ) {
-			$cache = Wpmu_Helpers::mu_get_transient( 'wpo365_saml_message_ids' );
+		/**
+		 * Records the assertion of a SAML response that OneLogin has validated, so that the response cannot be used again.
+		 * Writes directly to the database, bypassing any persistent object cache, and lets the primary key decide, so that
+		 * of two requests with the same response only one succeeds.
+		 *
+		 * The assertion's ID is recorded rather than the response's, because an IdP may sign only the assertion, and then
+		 * the response's ID can be changed without breaking the signature.
+		 *
+		 * Approximately once per 100 calls, records of assertions that have expired are purged from the table.
+		 *
+		 * @since   45.2    Replaces check_message_id().
+		 *
+		 * @param   \OneLogin_Saml2_Auth $auth  After a successful processResponse().
+		 *
+		 * @return  true|WP_Error   True when the assertion is used for the first time, otherwise a WP_Error with the code
+		 *                          replayed, missing_id or db_error. The reason has already been logged.
+		 */
+		public static function record_assertion( $auth ) {
+			global $wpdb;
 
-			if ( empty( $cache ) || ! \is_array( $cache ) ) {
-				$cache = array(
-					'last_write_index' => 0,
-					'slots'            => array(
-						0 => array( $message_id ),
-						1 => array(),
-						2 => array(),
-						3 => array(),
-						4 => array(),
-						5 => array(),
-					),
+			$assertion_id = $auth->getLastAssertionId();
+
+			if ( empty( $assertion_id ) ) {
+				Log_Service::write_log( 'ERROR', sprintf( '%s -> The SAML response has no assertion ID', __METHOD__ ) );
+				return new WP_Error( 'missing_id', 'The SAML response has no assertion ID' );
+			}
+
+			self::maybe_create_assertions_table();
+
+			$table_name     = self::assertions_table_name();
+			$assertion_hash = hash( 'sha256', $assertion_id );
+
+			// At least as long as OneLogin would accept the assertion (NotOnOrAfter plus the clock drift it allows).
+			$not_on_or_after = intval( $auth->getLastAssertionNotOnOrAfter() );
+			$expires_at      = gmdate( 'Y-m-d H:i:s', max( time() + DAY_IN_SECONDS, $not_on_or_after + \OneLogin_Saml2_Constants::ALLOWED_CLOCK_DRIFT ) );
+
+			// Returns the number of rows inserted: 0 when the primary key already exists.
+			$inserted = $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->prepare(
+					"INSERT IGNORE INTO `{$table_name}` (assertion_hash, expires_at) VALUES (%s, %s)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					$assertion_hash,
+					$expires_at
+				)
+			);
+
+			if ( $inserted === false ) {
+				Compatibility_Helpers::compat_warning(
+					sprintf(
+						'%s -> Could not record a SAML response as used and therefore the user could not be signed in [Error: %s]',
+						__METHOD__,
+						$wpdb->last_error
+					)
 				);
-				return;
+				return new WP_Error( 'db_error', sprintf( 'The SAML response could not be recorded as used [Error: %s]', $wpdb->last_error ) );
 			}
 
-			$minutes    = intval( gmdate( 'i' ) );
-			$mod        = $minutes % 10;
-			$write_slot = $minutes - $mod / 10;
+			if ( $inserted === 0 ) {
+				$fingerprint = substr( $assertion_hash, 0, 8 );
+				// The NameID can be trusted here, because OneLogin has already verified the signature.
+				$name_id = $auth->getNameId();
 
-			foreach ( $cache['slots'] as $slot ) {
-				$index = array_search( $message_id, $slot, true );
+				Log_Service::write_log(
+					'WARN',
+					sprintf(
+						'%s -> A SAML response has been used before [fp=%s name_id=%s]. If it happens once, the user probably went back in the browser to the page that posted it. If it happens repeatedly, someone may be replaying a captured SAML response for that user.',
+						__METHOD__,
+						$fingerprint,
+						$name_id
+					)
+				);
 
-				if ( $index !== false ) {
-					Log_Service::write_log( 'ERROR', __METHOD__ . ' -> SAML 2.0 error (replay attack detected: SAML message ID already used)' );
-					Authentication_Service::goodbye( Error_Service::TAMPERED_WITH );
-				}
+				// Added to the failed sign-in that Insights records.
+				$request_service = Request_Service::get_instance();
+				$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
+				$request->set_item(
+					'loggedin_fail_data',
+					array(
+						'fp'      => $fingerprint,
+						'name_id' => $name_id,
+					)
+				);
+
+				return new WP_Error( 'replayed', sprintf( 'The SAML response has been used before [fp=%s]', $fingerprint ) );
 			}
 
-			$cache['slots'][ $write_slot ][]               = $message_id;
-			$cache['slots'][ ( ( $write_slot + 1 ) % 6 ) ] = array();
+			// Delete records of assertions that have expired.
+			if ( wp_rand( 1, 100 ) === 1 ) {
+				$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+					$wpdb->prepare(
+						"DELETE FROM `{$table_name}` WHERE expires_at < %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+						gmdate( 'Y-m-d H:i:s' )
+					)
+				);
+			}
 
-			Wpmu_Helpers::mu_set_transient( 'wpo365_saml_message_ids', $cache );
+			return true;
 		}
 
 		/**
@@ -682,6 +749,52 @@ if ( ! class_exists( '\Wpo\Services\Saml2_Service' ) ) {
 			$chunks[] = '-----END CERTIFICATE-----' . PHP_EOL;
 
 			return implode( PHP_EOL, $chunks );
+		}
+
+		/**
+		 * Returns the name of the table of used SAML assertions. Note that we are using base_prefix instead of prefix and
+		 * thus expect one table per installation and not per subsite in a WPMU network.
+		 *
+		 * @since   45.2
+		 *
+		 * @return  string
+		 */
+		private static function assertions_table_name() {
+			global $wpdb;
+			return $wpdb->base_prefix . 'wpo365_saml_assertions';
+		}
+
+		/**
+		 * Creates the table of used SAML assertions if it does not already exist. Checked at most once per request once
+		 * it does. Column types are lowercase, because dbDelta() in WordPress 5.x and 6.0 compares them case-sensitively.
+		 *
+		 * @since   45.2
+		 *
+		 * @return  void
+		 */
+		private static function maybe_create_assertions_table() {
+
+			if ( self::$assertions_table_ready ) {
+				return;
+			}
+
+			global $wpdb;
+			$table_name = self::assertions_table_name();
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+			if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) ) !== $table_name ) {
+				$charset_collate = $wpdb->get_charset_collate();
+				$sql             = "CREATE TABLE {$table_name} (
+					assertion_hash varchar(64) NOT NULL,
+					expires_at datetime NOT NULL,
+					PRIMARY KEY  (assertion_hash)
+				) {$charset_collate};";
+
+				require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+				dbDelta( $sql );
+			}
+
+			self::$assertions_table_ready = true;
 		}
 	}
 }

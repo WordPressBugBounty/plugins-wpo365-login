@@ -81,6 +81,17 @@ if ( ! class_exists( '\Wpo\Tests\Test_Saml2' ) ) {
 				return $test_result;
 			}
 
+			// Uses up the response, so that it cannot be posted again to sign in (whether it is a self-test is not signed).
+			$recorded = Saml2_Service::record_assertion( $this->auth );
+
+			if ( is_wp_error( $recorded ) ) {
+				$this->auth             = null;
+				$test_result->passed    = false;
+				$test_result->message   = sprintf( 'SAML response cannot be used (%s)', $recorded->get_error_message() );
+				$test_result->more_info = 'https://docs.wpo365.com/article/100-configure-single-sign-on-with-saml-2-0';
+				return $test_result;
+			}
+
 			$saml_attributes   = $this->auth->getAttributes();
 			$test_result->data = $saml_attributes;
 			$this->request->set_item( 'saml_attributes', $saml_attributes );
