@@ -39,6 +39,18 @@
  * @copyright  2007-2019 Robert Richards <rrichards@cdatazone.org>
  * @license    http://www.opensource.org/licenses/bsd-license.php  BSD License
  * @version    3.0.4 modified
+ *
+ * Backported by WPO365 (45.3): canonicalization failure check in XMLSecurityDSig::canonicalizeData(), rejecting a
+ * false or empty result (CVE-2025-66475, CVE-2025-66578, GHSA-c4cc-x928-vjw9).
+ * Backported by WPO365 (45.3): XPath transforms refused during verification, unless $allowXPathTransforms is set
+ * (GHSA-7mf5-fjj8-mvjc, xmlseclibs 4.0.0).
+ * Added by WPO365 (45.3): the mcrypt-based CBC algorithms are refused when the mcrypt extension is missing (PHP 7.2+),
+ * before any key transport is decrypted (mitigates GHSA-39hg-wfcm-v4wv and GHSA-7h47-29x2-r2gc without mcrypt).
+ * Not affected by CVE-2026-32313 (GHSA-4v26-v6cg-g6f9): this copy has no AES-GCM support.
+ * Not reachable through the bundled php-saml, which only accepts RSA signature algorithms
+ * (OneLogin_Saml2_Utils::validateSign()): GHSA-m5mw-mr39-66vp, GHSA-cw72-f8pq-h4pg, GHSA-w5f2-cpgp-pg76.
+ * Not reachable through the bundled php-saml, which refuses any DOCTYPE when it loads a message and parses decrypted
+ * XML itself (OneLogin_Saml2_Utils::loadXML()): GHSA-9wcx-p7hr-f935, GHSA-7hf8-fh6v-wmm6.
  */
 
 class XMLSecurityKey
@@ -78,6 +90,15 @@ class XMLSecurityKey
 
     public function __construct($type, $params = null)
     {
+        /* Added by WPO365 (45.3): the CBC algorithms below need the mcrypt extension, which PHP 7.2 removed. Without it,
+         * refuse them here, as an unsupported algorithm, instead of failing later with a fatal error - after the
+         * RSA key transport was decrypted, which made the two outcomes an oracle (GHSA-39hg-wfcm-v4wv). */
+        if (in_array($type, array(self::TRIPLEDES_CBC, self::AES128_CBC, self::AES192_CBC, self::AES256_CBC), true)
+            && !extension_loaded('mcrypt')
+        ) {
+            throw new Exception('Invalid Key Type: the mcrypt extension is not available');
+        }
+
         switch ($type) {
             case (XMLSecurityKey::TRIPLEDES_CBC):
                 $this->cryptParams['library'] = 'mcrypt';
@@ -570,6 +591,9 @@ class XMLSecurityDSig
     public $sigNode = null;
     public $idKeys = array();
     public $idNS = array();
+    /* Backported from xmlseclibs 4.0.0 (GHSA-7mf5-fjj8-mvjc): an XPath transform evaluates an expression taken from the
+     * document before the signature is verified, so verification refuses it unless this is set to true. */
+    public $allowXPathTransforms = false;
     private $signedInfo = null;
     private $xPathCtx = null;
     private $canonicalMethod = null;
@@ -708,7 +732,12 @@ class XMLSecurityDSig
             }
         }
 
-        return $node->C14N($exclusive, $withComments, $arXPath, $prefixList);
+        $canonicalData = $node->C14N($exclusive, $withComments, $arXPath, $prefixList);
+        // libxml2 may also return an empty string for input it cannot canonicalize. Never sign or digest that.
+        if ($canonicalData === false || $canonicalData === '') {
+            throw new Exception('Canonicalization failed');
+        }
+        return $canonicalData;
     }
 
     public function canonicalizeSignedInfo()
@@ -777,7 +806,7 @@ class XMLSecurityDSig
         return ($digValue === base64_decode($digestValue));
     }
 
-    public function processTransforms($refNode, $objData, $includeCommentNodes = true)
+    public function processTransforms($refNode, $objData, $includeCommentNodes = true, $forVerification = false)
     {
         $data = $objData;
         $xpath = new DOMXPath($refNode->ownerDocument);
@@ -836,6 +865,9 @@ class XMLSecurityDSig
 
                     break;
                 case 'http://www.w3.org/TR/1999/REC-xpath-19991116':
+                    if ($forVerification && !$this->allowXPathTransforms) {
+                        throw new Exception('XPath transforms are not allowed');
+                    }
                     $node = $transform->firstChild;
                     while ($node) {
                         if ($node->localName == 'XPath') {
@@ -907,7 +939,7 @@ class XMLSecurityDSig
 
             $dataObject = $refNode->ownerDocument;
         }
-        $data = $this->processTransforms($refNode, $dataObject, $includeCommentNodes);
+        $data = $this->processTransforms($refNode, $dataObject, $includeCommentNodes, true);
         if (!$this->validateDigest($refNode, $data)) {
             return false;
         }

@@ -1254,6 +1254,14 @@ class OneLogin_Saml2_Utils
                     OneLogin_Saml2_ValidationError::KEY_ALGORITHM_ERROR
                 );
             }
+            // Added by WPO365 (45.3): only a symmetric algorithm may encrypt the data itself. Otherwise the input key - the
+            // SP's private RSA key - would decrypt attacker-supplied data directly (GHSA-39hg-wfcm-v4wv).
+            if ($symmetricKey->getSymmetricKeySize() === null) {
+                throw new OneLogin_Saml2_ValidationError(
+                    'Unknown key size for encryption algorithm: ' . var_export($symmetricKey->type, true),
+                    OneLogin_Saml2_ValidationError::KEY_ALGORITHM_ERROR
+                );
+            }
             $symmetricKey = $inputKey;
         }
 

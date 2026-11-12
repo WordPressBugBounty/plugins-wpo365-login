@@ -142,6 +142,12 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				Compatibility_Helpers::check_deprecated_graph_options();
 				Compatibility_Helpers::check_unsupported_media_folder_protection();
 				Compatibility_Helpers::check_media_folder_rules_not_applied();
+
+				// WPO365 | MS GRAPH MAILER ships its own copy of Compatibility_Helpers, which may be older and win the autoload.
+				if ( method_exists( '\Wpo\Core\Compatibility_Helpers', 'check_media_folder_layout' ) ) {
+					Compatibility_Helpers::check_media_folder_layout();
+				}
+
 				Compatibility_Helpers::check_media_folder_cache_writable();
 				Compatibility_Helpers::check_media_proxy_reached_while_off();
 				Compatibility_Helpers::check_outdated_media_folder_service();
@@ -443,6 +449,14 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 				if ( Options_Service::get_global_boolean_var( 'mail_log' ) && method_exists( '\Wpo\Mail\Mail_Db', 'add_mail_log' ) ) {
 					add_filter( 'wp_mail', '\Wpo\Mail\Mail_Db::add_mail_log', 10, 1 );
+
+					if ( method_exists( '\Wpo\Mail\Mail_Db', 'on_wp_mail_failed' ) ) {
+						add_action( 'wp_mail_failed', '\Wpo\Mail\Mail_Db::on_wp_mail_failed', 10, 1 );
+					}
+
+					if ( method_exists( '\Wpo\Mail\Mail_Db', 'on_wp_mail_succeeded' ) ) {
+						add_action( 'wp_mail_succeeded', '\Wpo\Mail\Mail_Db::on_wp_mail_succeeded', 10, 0 );
+					}
 				}
 
 				if ( Options_Service::get_global_boolean_var( 'mail_throttling_enabled' ) && method_exists( '\Wpo\Mail\Mail_Db', 'check_message_rate_limit' ) ) {

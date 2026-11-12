@@ -69,11 +69,18 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 		/**
 		 *
 		 * @since   45.1
+		 * @since   45.3    Refuses a request for the proxy URL itself, whether the feature is on or off.
 		 *
 		 * @param   string $file The requested file, relative to the uploads folder.
 		 * @return  never
 		 */
 		public function handle( $file ) {
+
+			// First, so that a request that no rewrite rule routed here never reaches a file, the fast path or WordPress.
+			if ( ! self::is_routed_request( $file ) ) {
+				$this->deny_access( 'The requested file could not be found. Please verify the link or contact support if you believe this is an error.', 404 );
+			}
+
 			$this->path = $this->normalize_path( $file );
 
 			// The owner comes from the same path, so ".." is the only way a path could reach another site's folder.
@@ -628,6 +635,76 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 			$name = rtrim( strtolower( basename( $path ) ), '. ' );
 
 			return preg_match( '/\.(php\d?|phtml|phar|pht|phps)$/', $name ) === 1;
+		}
+
+		/**
+		 * Whether a rewrite rule routed a request for a Media Library item here. An internal rewrite keeps the URL the
+		 * browser asked for in REQUEST_URI, and the rule passes the end of that URL's path as the file, wherever the
+		 * uploads folder is. A request for the proxy URL itself has the proxy's URL there, and so does the browser's new
+		 * request after a redirect to the proxy. Its path can only end with the proxy's own name, which is never served
+		 * (is_blocked_file()). Anything not recognised as a rewritten request counts as such a direct request.
+		 *
+		 * @since   45.3
+		 *
+		 * @param   string $file The requested file, as the rewrite rule passed it.
+		 * @return  bool
+		 */
+		private static function is_routed_request( $file ) {
+			$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only compared, never output; sanitizing would change what is compared.
+			$path_info   = isset( $_SERVER['PATH_INFO'] ) ? (string) $_SERVER['PATH_INFO'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only compared, never output.
+			$script_name = isset( $_SERVER['SCRIPT_NAME'] ) ? (string) $_SERVER['SCRIPT_NAME'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only compared, never output.
+
+			// Some IIS + PHP configurations put the script's own path in PATH_INFO (see wp_fix_server_vars()), which is no
+			// path after its file name.
+			if ( $path_info === $script_name ) {
+				$path_info = '';
+			}
+
+			// A rewrite to the proxy never adds a path after its file name. A direct request can, to make its path end
+			// with a Media Library item: ".../Secure_Download_Proxy.php/2026/10/x.jpg".
+			if ( $request_uri === '' || $path_info !== '' ) {
+				return false;
+			}
+
+			// The query string is just text the visitor typed. Both are read as the web server reads a path: decoded, in
+			// UTF-8, with "\" as a separator on Windows and repeated slashes merged.
+			$parts = explode( '?', $request_uri, 2 );
+			$path  = preg_replace( '#/+#', '/', str_replace( '\\', '/', self::ansi_to_utf8( rawurldecode( $parts[0] ) ) ) );
+			$tail  = preg_replace( '#/+#', '/', str_replace( '\\', '/', self::ansi_to_utf8( '/' . $file ) ) );
+
+			if ( $tail === '/' ) {
+				return false;
+			}
+
+			// Ends with the file, as a rewrite rule produced it. Not the proxy's name, in any case, because a
+			// case-insensitive file system runs it in any case. No segment of only dots (and spaces, which Windows drops):
+			// browsers never send one, and with it the server can run the proxy for a path that ends with a file.
+			return substr( $path, -strlen( $tail ) ) === $tail
+				&& stripos( $path, 'secure_download_proxy' ) === false
+				&& preg_match( '#/[. ]+(/|$)#', $path ) !== 1;
+		}
+
+		/**
+		 * Converts a string from the server's ANSI code page (e.g. Windows-1252) to UTF-8. IIS passes REQUEST_URI
+		 * decoded and in that code page, whereas the requested file arrives in UTF-8. Valid UTF-8, and any string on
+		 * another operating system, is returned unchanged. Only bytes above ASCII change, so the checks that rely on
+		 * the proxy's (ASCII) name are not affected. The same as WordPress_Helpers::ansi_to_utf8(), which this proxy can't
+		 * use because it runs before WordPress and the autoloader.
+		 *
+		 * @since   45.3
+		 *
+		 * @param   string $value
+		 * @return  string
+		 */
+		private static function ansi_to_utf8( $value ) {
+
+			if ( preg_match( '//u', $value ) === 1 || ! function_exists( 'sapi_windows_cp_conv' ) || ! function_exists( 'sapi_windows_cp_get' ) ) {
+				return $value;
+			}
+
+			$converted = sapi_windows_cp_conv( sapi_windows_cp_get( 'ansi' ), 65001, $value );
+
+			return is_string( $converted ) ? $converted : $value;
 		}
 	}
 }

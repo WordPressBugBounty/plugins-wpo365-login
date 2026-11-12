@@ -1,6 +1,11 @@
 {
     "php-saml": {
         "version": "2.19.1",
-        "released": "02/03/2021"
+        "released": "02/03/2021",
+        "wpo365-backports": [
+            "CVE-2025-66475",
+            "CVE-2025-66578",
+            "GHSA-7mf5-fjj8-mvjc"
+        ]
     }
 }
