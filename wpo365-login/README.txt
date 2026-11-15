@@ -3,7 +3,7 @@ Contributors: wpo365
 Tags: Microsoft, SSO, PowerBI, SharePoint, Email
 Requires at least: 5.0
 Tested up to: 7.1
-Stable tag: 45.3
+Stable tag: 45.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -249,6 +249,11 @@ Please check the [online change log](https://www.wpo365.com/change-log/) for upg
 == Changelog ==
 
 Also available [online](https://www.wpo365.com/change-log/).
+
+= v45.4 =
+
+* Security: Fixed a vulnerability in SAML 2.0 sign-in by backporting the signature checks of the latest version of the bundled SAML 2.0 library (php-saml 2.22.0), and hardened how WPO365 checks the issuer of a SAML response. Updating is strongly recommended for websites that use SAML 2.0 sign-in. Thanks to the WPScan team for reporting this issue. [LOGIN]
+* Security: Hardened how WPO365 reads the key information of a SAML 2.0 signature and of an encrypted SAML assertion, so that a crafted SAML response can no longer exhaust the server's memory. [LOGIN]
 
 = v45.3 =
 

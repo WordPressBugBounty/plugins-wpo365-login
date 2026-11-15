@@ -11,6 +11,30 @@ class OneLogin_Saml2_Utils
     const RESPONSE_SIGNATURE_XPATH = "/samlp:Response/ds:Signature";
     const ASSERTION_SIGNATURE_XPATH = "/samlp:Response/saml:Assertion/ds:Signature";
 
+    // Backported by WPO365 (45.4) from php-saml 2.22.0: the allow-lists used by validateSignatureStructure().
+
+    /**
+     * @var array Transforms accepted on a received Signature Reference. SAML only
+     *            needs enveloped-signature plus canonicalization (XPath/XSLT are rejected).
+     */
+    private static $_allowedSignatureTransforms = array(
+        'http://www.w3.org/2000/09/xmldsig#enveloped-signature',
+        'http://www.w3.org/2001/10/xml-exc-c14n#',
+        'http://www.w3.org/2001/10/xml-exc-c14n#WithComments',
+        'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
+        'http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments'
+    );
+
+    /**
+     * @var array CanonicalizationMethod algorithms accepted on a received Signature.
+     */
+    private static $_allowedCanonicalizationMethods = array(
+        'http://www.w3.org/2001/10/xml-exc-c14n#',
+        'http://www.w3.org/2001/10/xml-exc-c14n#WithComments',
+        'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
+        'http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments'
+    );
+
     /**
      * @var bool Control if the `Forwarded-For-*` headers are used
      */
@@ -1178,6 +1202,8 @@ class OneLogin_Saml2_Utils
      */
     public static function decryptElement(DOMElement $encryptedData, XMLSecurityKey $inputKey, $formatOutput = true)
     {
+        // Backported by WPO365 (45.4) from php-saml 2.22.0 (without its allowRSA15KeyTransport setting).
+        self::validateEncryptedDataStructure($encryptedData);
 
         $enc = new XMLSecEnc();
 
@@ -1290,6 +1316,151 @@ class OneLogin_Saml2_Utils
         }
 
         return $decryptedElement;
+    }
+
+    // Backported by WPO365 (45.4) from php-saml 2.22.0, unchanged: validateEncryptedDataStructure() and
+    // validateSignatureStructure().
+    /**
+     * Checks the algorithms and KeyInfo of a received xenc:EncryptedData before
+     * xmlseclibs processes it (it has no algorithm policy and resolves
+     * RetrievalMethod/EncryptedKey references without a depth limit).
+     *
+     * @param DOMElement $encryptedData          The xenc:EncryptedData element.
+     * @param bool       $allowRSA15KeyTransport Accept keys wrapped with rsa-1_5.
+     *
+     * @throws OneLogin_Saml2_ValidationError
+     */
+    public static function validateEncryptedDataStructure(DOMElement $encryptedData, $allowRSA15KeyTransport = true)
+    {
+        $dom = $encryptedData->ownerDocument;
+        if ($dom->doctype !== null) {
+            throw new OneLogin_Saml2_ValidationError(
+                'Detected use of DOCTYPE/ENTITY in XML, disabled to prevent XXE/XEE attacks',
+                OneLogin_Saml2_ValidationError::INVALID_XML_FORMAT
+            );
+        }
+
+        // The data encryption algorithms supported by the bundled xmlseclibs
+        $dataAlgorithms = array(XMLSecurityKey::AES128_CBC, XMLSecurityKey::AES192_CBC, XMLSecurityKey::AES256_CBC, XMLSecurityKey::TRIPLEDES_CBC);
+        $keyAlgorithms = array(XMLSecurityKey::RSA_OAEP_MGF1P);
+        if ($allowRSA15KeyTransport) {
+            $keyAlgorithms[] = XMLSecurityKey::RSA_1_5;
+        }
+
+        $xpath = new DOMXPath($dom);
+        $xpath->registerNamespace('xenc', OneLogin_Saml2_Constants::NS_XENC);
+        $xpath->registerNamespace('ds', OneLogin_Saml2_Constants::NS_DS);
+
+        // xmlseclibs uses the first EncryptionMethod descendant, so that is the one checked
+        $encMethod = $xpath->query('.//xenc:EncryptionMethod', $encryptedData)->item(0);
+        if ($encMethod === null || !in_array($encMethod->getAttribute('Algorithm'), $dataAlgorithms, true)) {
+            throw new OneLogin_Saml2_ValidationError(
+                'Unsupported or not allowed data encryption algorithm',
+                OneLogin_Saml2_ValidationError::KEY_ALGORITHM_ERROR
+            );
+        }
+
+        // RetrievalMethod is resolved document-wide, so check every EncryptedKey. xmlseclibs
+        // follows KeyInfo children named RetrievalMethod/EncryptedKey in any namespace
+        foreach ($xpath->query('//*[local-name()="EncryptedKey"]') as $encryptedKey) {
+            if ($xpath->query('.//*[local-name()="RetrievalMethod" or local-name()="EncryptedKey"]', $encryptedKey)->length > 0) {
+                throw new OneLogin_Saml2_ValidationError(
+                    'Nested EncryptedKey references are not supported',
+                    OneLogin_Saml2_ValidationError::UNSUPPORTED_RETRIEVAL_METHOD
+                );
+            }
+            $keyMethod = $xpath->query('.//xenc:EncryptionMethod', $encryptedKey)->item(0);
+            if ($keyMethod === null || !in_array($keyMethod->getAttribute('Algorithm'), $keyAlgorithms, true)) {
+                throw new OneLogin_Saml2_ValidationError(
+                    'Unsupported or not allowed key transport algorithm',
+                    OneLogin_Saml2_ValidationError::KEY_ALGORITHM_ERROR
+                );
+            }
+        }
+    }
+
+    /**
+     * Checks that a received ds:Signature only uses what SAML needs before
+     * xmlseclibs processes it: it evaluates Reference transforms (XPath
+     * included) before any cryptographic check, accepts a DOCTYPE, picks
+     * the first node when a Reference URI matches several and follows
+     * RetrievalMethod/EncryptedKey references of the KeyInfo without a depth
+     * limit (the KeyInfo is not covered by the signature).
+     *
+     * @param DOMElement $signatureNode The ds:Signature element
+     *
+     * @throws Exception
+     */
+    public static function validateSignatureStructure(DOMElement $signatureNode)
+    {
+        $dom = $signatureNode->ownerDocument;
+        if ($dom->doctype !== null) {
+            throw new Exception('Detected use of DOCTYPE/ENTITY in XML, disabled to prevent XXE/XEE attacks');
+        }
+
+        $xpath = new DOMXPath($dom);
+        $xpath->registerNamespace('ds', OneLogin_Saml2_Constants::NS_DS);
+
+        $signedInfo = $xpath->query('./ds:SignedInfo', $signatureNode);
+        if ($signedInfo->length != 1 || $xpath->query('./ds:SignatureValue', $signatureNode)->length != 1) {
+            throw new Exception('Invalid Signature structure');
+        }
+        $signedInfo = $signedInfo->item(0);
+
+        // Matched by local name, as xmlseclibs does
+        $keyReferences = $xpath->query('./ds:KeyInfo/*[local-name()="RetrievalMethod" or local-name()="EncryptedKey"]', $signatureNode);
+        if ($keyReferences->length > 0) {
+            throw new Exception('Unsupported KeyInfo in the Signature');
+        }
+
+        $canonicalizationMethod = $xpath->query('./ds:CanonicalizationMethod', $signedInfo);
+        if ($canonicalizationMethod->length != 1
+            || !in_array($canonicalizationMethod->item(0)->getAttribute('Algorithm'), self::$_allowedCanonicalizationMethods, true)
+        ) {
+            throw new Exception('Unsupported CanonicalizationMethod in the Signature');
+        }
+
+        $signatureMethod = $xpath->query('./ds:SignatureMethod', $signedInfo);
+        if ($signatureMethod->length != 1
+            || !self::isSupportedSigningAlgorithm($signatureMethod->item(0)->getAttribute('Algorithm'))
+        ) {
+            throw new Exception('Unsupported signing algorithm.');
+        }
+
+        $reference = $xpath->query('./ds:Reference', $signedInfo);
+        if ($reference->length != 1) {
+            throw new Exception('Unexpected number of Reference nodes found for signature');
+        }
+        $reference = $reference->item(0);
+        if ($xpath->query('./ds:DigestMethod', $reference)->length != 1
+            || $xpath->query('./ds:DigestValue', $reference)->length != 1
+            || $xpath->query('./ds:Transforms', $reference)->length > 1
+        ) {
+            throw new Exception('Invalid Reference structure in the Signature');
+        }
+        foreach ($xpath->query('./ds:Transforms/ds:Transform', $reference) as $transform) {
+            if (!in_array($transform->getAttribute('Algorithm'), self::$_allowedSignatureTransforms, true)) {
+                throw new Exception('Unsupported Transform in the Signature');
+            }
+        }
+
+        $uri = $reference->getAttribute('URI');
+        if ($uri !== '') {
+            if (strlen($uri) < 2 || $uri[0] !== '#') {
+                throw new Exception('Reference URI must point to an element of the same document');
+            }
+            // xmlseclibs matches both @ID and @Id and digests the first match
+            $id = substr($uri, 1);
+            $matches = 0;
+            foreach ($xpath->query('//@ID | //@Id') as $attr) {
+                if ($attr->value === $id) {
+                    $matches++;
+                }
+            }
+            if ($matches != 1) {
+                throw new Exception('Reference URI must identify exactly one element');
+            }
+        }
     }
 
     /**
@@ -1462,12 +1633,35 @@ class OneLogin_Saml2_Utils
             throw new Exception('Unsupported signing algorithm.');
         }
 
+        // Backported by WPO365 (45.4) from php-saml 2.22.0, unchanged: the structure check and the coverage check below.
+        self::validateSignatureStructure($objDSig);
+
+        // xmlseclibs detaches the Signature in validateReference(), so keep
+        // the element it is attached to for the coverage check below
+        $signatureParent = $objDSig->parentNode;
+
         $objXMLSecDSig->canonicalizeSignedInfo();
 
         try {
             $retVal = $objXMLSecDSig->validateReference();
         } catch (Exception $e) {
             throw $e;
+        }
+
+        // Before verifying the signature, confirm the signature covers the element it is attached to.
+        // Extra security measure to prevent certain types of attacks.
+        $covered = false;
+        $validatedNodes = $objXMLSecDSig->getValidatedNodes();
+        foreach ($validatedNodes ? $validatedNodes : array() as $validatedNode) {
+            for ($node = $signatureParent; $node !== null; $node = $node->parentNode) {
+                if ($node->isSameNode($validatedNode)) {
+                    $covered = true;
+                    break 2;
+                }
+            }
+        }
+        if (!$covered) {
+            throw new Exception('The Signature does not cover the element it is attached to');
         }
 
         XMLSecEnc::staticLocateKeyInfo($objKey, $objDSig);

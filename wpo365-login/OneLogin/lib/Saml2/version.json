@@ -5,7 +5,8 @@
         "wpo365-backports": [
             "CVE-2025-66475",
             "CVE-2025-66578",
-            "GHSA-7mf5-fjj8-mvjc"
+            "GHSA-7mf5-fjj8-mvjc",
+            "php-saml 2.22.0 signature and encrypted-data structure checks"
         ]
     }
 }

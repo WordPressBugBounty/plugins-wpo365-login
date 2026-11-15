@@ -3,7 +3,7 @@
         'name' => 'wpo365/wpo365-login',
         'pretty_version' => 'dev-develop',
         'version' => 'dev-develop',
-        'reference' => 'b53fb0c76e33093b58781b8ea8ed26dd9c3181d6',
+        'reference' => '891c86ce5518ddc23a20bfc5444f7edd76576d15',
         'type' => 'plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -40,7 +40,7 @@
         'wpo365/wpo365-login' => array(
             'pretty_version' => 'dev-develop',
             'version' => 'dev-develop',
-            'reference' => 'b53fb0c76e33093b58781b8ea8ed26dd9c3181d6',
+            'reference' => '891c86ce5518ddc23a20bfc5444f7edd76576d15',
             'type' => 'plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

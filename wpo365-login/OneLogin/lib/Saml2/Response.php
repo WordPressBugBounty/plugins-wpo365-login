@@ -280,21 +280,30 @@ class OneLogin_Saml2_Response
                 $issuers = $this->getIssuers();
                 $allowed_issuers = array($idPEntityId);
                 $allowed_issuers = \Wpo\Services\Saml2_Service::merge_allowed_issuers($allowed_issuers);
-                $issuer_tenant_id = \Wpo\Services\Saml2_Service::get_tenant_id_from_entity_id($idPEntityId);
 
-                foreach ($issuers as $issuer) {
-                    $trimmedIssuer = trim($issuer);
+                // Changed by WPO365 (45.4): every issuer must be allowed, and the Response and the Assertion must name the
+                // same issuer. The tenant whose signing certificate validates the signature is taken from that issuer.
+                // Before, the first allowed issuer was accepted - the unsigned Response Issuer when only the Assertion is
+                // signed - and the Assertion Issuer was not checked.
+                $trimmedIssuers = array_unique(array_map('trim', $issuers));
 
-                    if (!empty($trimmedIssuer) && in_array($trimmedIssuer, $allowed_issuers)) {
-                        $issuer_tenant_id = \Wpo\Services\Saml2_Service::get_tenant_id_from_entity_id($trimmedIssuer);
-                        break;
+                foreach ($trimmedIssuers as $trimmedIssuer) {
+                    if (empty($trimmedIssuer) || !in_array($trimmedIssuer, $allowed_issuers, true)) {
+                        throw new OneLogin_Saml2_ValidationError(
+                            "Invalid issuer in the Assertion/Response (expected '$idPEntityId', got '$trimmedIssuer')",
+                            OneLogin_Saml2_ValidationError::WRONG_ISSUER
+                        );
                     }
+                }
 
+                if (count($trimmedIssuers) !== 1) {
                     throw new OneLogin_Saml2_ValidationError(
-                        "Invalid issuer in the Assertion/Response (expected '$idPEntityId', got '$trimmedIssuer')",
+                        'The Response and the Assertion have different issuers',
                         OneLogin_Saml2_ValidationError::WRONG_ISSUER
                     );
                 }
+
+                $issuer_tenant_id = \Wpo\Services\Saml2_Service::get_tenant_id_from_entity_id(reset($trimmedIssuers));
 
                 // Check the session Expiration
                 $sessionExpiration = $this->getSessionNotOnOrAfter();
@@ -1140,6 +1149,10 @@ class OneLogin_Saml2_Response
                 OneLogin_Saml2_ValidationError::MISSING_ENCRYPTED_ELEMENT
             );
         }
+
+        // Backported by WPO365 (45.4) from php-saml 2.22.0 (without its allowRSA15KeyTransport setting).
+        OneLogin_Saml2_Utils::validateEncryptedDataStructure($encData);
+
         $objenc->setNode($encData);
         $objenc->type = $encData->getAttribute("Type");
         if (!$objKey = $objenc->locateKey()) {
