@@ -17,7 +17,7 @@ foreach ( explode( '&', $raw_qs ) as $qs_pair ) {
 	}
 }
 
-// Lets the page-level check that runs while WordPress loads recognise a request for a Media Folder item.
+// Lets the page-level check that runs while WordPress loads recognise a request for a Media Library item.
 if ( ! defined( 'WPO365_SECURE_DOWNLOAD' ) ) {
 	define( 'WPO365_SECURE_DOWNLOAD', true );
 }

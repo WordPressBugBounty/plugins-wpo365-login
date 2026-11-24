@@ -3,7 +3,7 @@
  *  Plugin Name: WPO365 | LOGIN
  *  Plugin URI: https://wordpress.org/plugins/wpo365-login
  *  Description: Seamless Microsoft Entra | Ext. ID | B2C | M365 Integration for WordPress. For SSO, Mail, Roles, Access, Sync, Copilot, SharePoint, PowerBI.
- *  Version: 45.4
+ *  Version: 45.5
  *  Author: marco@wpo365.com
  *  Author URI: https://www.wpo365.com
  *  License: GPL2+
@@ -209,17 +209,30 @@ if ( ! class_exists( '\Wpo\Login' ) ) {
 				}
 			);
 
-			// Switch "Require login for the Media Folder" off and remove its .htaccess rules: they route media requests
+			// Switch "Media Library Protection" off and remove its .htaccess rules: they route media requests
 			// to this plugin's proxy, which can't apply the feature while this plugin is inactive. Then delete the
-			// fast-path cache files (the wpo365_mlda_key option is removed by the %wpo365% sweep above, the shared-mode
-			// network key here). The directory is network-wide, so one pass covers every site.
+			// fast-path cache files and the recorded WordPress folder (the wpo365_mlda_key and wpo365_mlda_probe options are
+			// removed by the %wpo365% sweep above, the shared-mode network key here). The directory is network-wide, so one
+			// pass covers every site.
 			register_deactivation_hook(
 				__FILE__,
 				function () {
-					// The file Secure_Download_Service::write_htaccess() writes; only rewritten when WPO365's block holds rules.
-					$htaccess = trailingslashit( ABSPATH ) . '.htaccess';
+					// The files Secure_Download_Service::write_htaccess() writes: the uploads folder's .htaccess (on a network
+					// the network's uploads folder, as in Secure_Download_Service::uploads_root()) and, before 45.5, the root
+					// .htaccess. Only rewritten when WPO365's block holds rules.
+					$uploads        = wp_upload_dir( null, false );
+					$basedir        = untrailingslashit( wp_normalize_path( (string) $uploads['basedir'] ) );
+					$htaccess_files = array(
+						( is_multisite() ? preg_replace( '#/sites/\d+$#', '', $basedir ) : $basedir ) . '/.htaccess',
+						trailingslashit( ABSPATH ) . '.htaccess',
+					);
 
-					if ( is_readable( $htaccess ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_readable
+					foreach ( $htaccess_files as $htaccess ) {
+
+						if ( ! is_readable( $htaccess ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_readable
+							continue;
+						}
+
 						$contents = file_get_contents( $htaccess ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 
 						if ( $contents !== false && preg_match( '/# BEGIN WPO365(.*?)# END WPO365/s', $contents, $matches ) && strpos( $matches[1], 'RewriteRule' ) !== false ) {

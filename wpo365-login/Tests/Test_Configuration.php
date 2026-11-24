@@ -233,14 +233,49 @@ if ( ! class_exists( '\Wpo\Tests\Test_Configuration' ) ) {
 				return;
 			}
 
-			$test_result         = new Test_Result( 'Media Folder protection can cache its signing key', Test_Result::CAPABILITY_CONFIG, Test_Result::SEVERITY_LOW );
+			$test_result         = new Test_Result( 'The Media Library Protection feature can store cache files on the server', Test_Result::CAPABILITY_CONFIG, Test_Result::SEVERITY_LOW );
 			$test_result->passed = true;
 
 			if ( ! \Wpo\Services\Secure_Download_Service::cache_is_writable() ) {
 				$test_result->passed    = false;
-				$test_result->message   = '"Require login for the Media Folder" is active but WPO365 cannot write to the <i>wp-content</i> folder to cache its signing key, so every protected download loads WordPress in full. Your files stay protected, but to restore performance please make the <i>wp-content</i> folder writable.';
+				$test_result->message   = '"Media Library Protection" is active but WPO365 cannot write to the <i>wp-content</i> folder to cache its signing key, so every protected download loads WordPress in full. Your files stay protected, but to restore performance please make the <i>wp-content</i> folder writable.';
 				$test_result->more_info = 'https://docs.wpo365.com/article/229-require-login-for-the-wordpress-media-folder';
 			}
+
+			return $test_result;
+		}
+
+		/**
+		 * Sends a test request for a Media Library item and checks that it reaches WPO365. Also updates the result that the
+		 * health message reads (Compatibility_Helpers::check_media_folder_routing()).
+		 *
+		 * @since   45.5
+		 *
+		 * @return  Test_Result|void
+		 */
+		public function test_media_folder_routing() {
+
+			if (
+				! Options_Service::get_global_boolean_var( 'block_direct_media_access' )
+				|| ! class_exists( '\Wpo\Services\Secure_Download_Service' )
+			) {
+				return;
+			}
+
+			$test_result         = new Test_Result( 'A simple probe confirmed that the Media Library Protection feature is working as expected', Test_Result::CAPABILITY_CONFIG, Test_Result::SEVERITY_CRITICAL );
+			$test_result->passed = true;
+
+			$probe = \Wpo\Core\Media_Library_Protection_Helpers::probe();
+
+			if ( $probe['result'] === 'routed' ) {
+				return $test_result;
+			}
+
+			// "failed" and "no_file" mean the test couldn't run, which proves nothing either way.
+			$test_result->passed    = false;
+			$test_result->severity  = $probe['result'] === 'not_routed' ? Test_Result::SEVERITY_CRITICAL : Test_Result::SEVERITY_LOW;
+			$test_result->message   = \Wpo\Core\Media_Library_Protection_Helpers::probe_explanation( $probe );
+			$test_result->more_info = 'https://docs.wpo365.com/article/229-require-login-for-the-wordpress-media-folder';
 
 			return $test_result;
 		}

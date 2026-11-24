@@ -7,7 +7,7 @@ namespace Wpo\Core;
 if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 
 	/**
-	 * Serves the Media Library items that the .htaccess rule of "Require login for the Media Folder" routes to
+	 * Serves the Media Library items that the .htaccess rule of "Media Library Protection" routes to
 	 * Services/Secure_Download_Proxy.php.
 	 *
 	 * The site that owns the file decides: the site named by a "sites/<id>/" prefix of the file path, or else the main
@@ -19,6 +19,11 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 	 *
 	 * The fast path reads what the premium service writes, so both must agree on the cookie name, the location and
 	 * format of the cache file and the HMAC (Secure_Download_Service::MLDA_VER).
+	 *
+	 * Since 45.5 the handler also answers the test requests of Media_Library_Protection_Helpers::probe(), and finds
+	 * WordPress through the folder that Media_Library_Protection_Helpers::remember_wp_root() records when wp-content
+	 * isn't inside the WordPress folder. Those helpers run inside WordPress; this class only holds what runs for a request
+	 * for a Media Library item.
 	 *
 	 * @since   45.1
 	 */
@@ -41,6 +46,14 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 		 * @var string
 		 */
 		const MLDA_VER = '1';
+
+		/**
+		 * Response header with which the handler answers a test request of Media_Library_Protection_Helpers::probe(),
+		 * carrying the request's random token.
+		 *
+		 * @var string
+		 */
+		const PROBE_HEADER = 'X-WPO365-Media-Probe';
 
 		/**
 		 * The requested file, normalized and relative to the uploads folder of the network (or single site).
@@ -67,21 +80,39 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 		private $mode;
 
 		/**
+		 * Whether the request looks like a direct request for the proxy URL (see is_routed_request()). Some hosts rewrite
+		 * before PHP sees the request (e.g. WP Engine's rules engine), so that a routed request looks like that too. Such
+		 * a request is only handled while Media Library Protection is on for the owner site, and never served as public.
+		 *
+		 * @var bool
+		 */
+		private $looks_direct = false;
+
+		/**
 		 *
 		 * @since   45.1
 		 * @since   45.3    Refuses a request for the proxy URL itself, whether the feature is on or off.
+		 * @since   45.5    Handles a request that looks direct while Media Library Protection is on for the owner site,
+		 *                  because some hosts rewrite before PHP sees the request (e.g. WP Engine's rules engine). Such a
+		 *                  request is never served as public, so a site that protects its media another way stays closed.
 		 *
 		 * @param   string $file The requested file, relative to the uploads folder.
 		 * @return  never
 		 */
 		public function handle( $file ) {
+			$this->looks_direct = ! self::is_routed_request( $file );
 
-			// First, so that a request that no rewrite rule routed here never reaches a file, the fast path or WordPress.
-			if ( ! self::is_routed_request( $file ) ) {
-				$this->deny_access( 'The requested file could not be found. Please verify the link or contact support if you believe this is an error.', 404 );
+			$this->path    = $this->normalize_path( $file );
+			$this->site_id = preg_match( '#^sites/(\d+)/#', $this->path, $matches ) === 1 ? (int) $matches[1] : null;
+
+			$cache = $this->read_cache_file( $this->site_id === null ? 1 : $this->site_id );
+
+			// A request that looks direct, part 1, before WordPress loads: only a "v1" entry in the cache file says that the
+			// feature is on for the owner site. First, so that a site without the feature (which may protect its media in
+			// another way) answers every direct request alike, as before 45.5.
+			if ( $this->looks_direct && ( $cache === false || $cache['public'] ) ) {
+				$this->not_found();
 			}
-
-			$this->path = $this->normalize_path( $file );
 
 			// The owner comes from the same path, so ".." is the only way a path could reach another site's folder.
 			if ( preg_match( '#(^|[/\\\\])\.\.([/\\\\]|$)#', $this->path ) === 1 ) {
@@ -90,23 +121,42 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 
 			// Before any of the paths below, so that no mode or site configuration ever serves such a file.
 			if ( self::is_blocked_file( $this->path ) ) {
-				$this->deny_access( 'The requested file could not be found. Please verify the link or contact support if you believe this is an error.', 404 );
+				$this->not_found();
 			}
 
-			$this->site_id = preg_match( '#^sites/(\d+)/#', $this->path, $matches ) === 1 ? (int) $matches[1] : null;
+			// A test request of Media_Library_Protection_Helpers::probe() is answered here, in any folder: it proves the
+			// routing, without reading the file or loading WordPress.
+			if ( preg_match( '#(?:^|/)wpo365-mlda-probe-([a-f0-9]{32})\.jpg$#', $this->path, $probe_matches ) === 1 ) {
+				self::answer_probe( $probe_matches[1] );
+			}
 
-			$this->try_fast_path();
+			$this->try_fast_path( $cache );
 			$this->load_owner_site();
 
-			if ( class_exists( '\Wpo\Services\Secure_Download_Service' ) ) {
-				$service = new \Wpo\Services\Secure_Download_Service();
+			$service       = class_exists( '\Wpo\Services\Secure_Download_Service' ) ? new \Wpo\Services\Secure_Download_Service() : null;
+			$can_authorize = $service !== null && method_exists( $service, 'authorize_request' );
 
-				if ( method_exists( $service, 'authorize_request' ) ) {
-					list( $this->upload_dir, $this->mode, $cacheable ) = $service->authorize_request();
-					$this->serve( $cacheable );
+			// A request that looks direct, part 2, after WordPress has loaded: only a premium plugin of 45.1 or later protects
+			// files, and only in a scenario that requires signing in (otherwise everyone counts as entitled). Before
+			// authorize_request(), which may issue a cookie.
+			if ( $this->looks_direct && ( ! $can_authorize || ! self::protecting_scenario() ) ) {
+				$this->not_found();
+			}
+
+			if ( $can_authorize ) {
+				list( $this->upload_dir, $this->mode, $cacheable ) = $service->authorize_request();
+
+				// A request that looks direct, part 3: never public, e.g. when the option was switched off without the
+				// toggle, so that the cache file is outdated.
+				if ( $this->looks_direct && $cacheable ) {
+					$this->not_found();
 				}
 
-				// A premium plugin older than 45.1 decides and serves itself.
+				$this->serve( $cacheable );
+			}
+
+			// A premium plugin older than 45.1 decides and serves itself.
+			if ( $service !== null ) {
 				$service->serve_file( $file );
 				exit;
 			}
@@ -134,18 +184,20 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 		}
 
 		/**
-		 * Removes every cache file the premium service wrote, and the directory when it is then empty. Used when this
-		 * plugin is deactivated and when the WPMU mode is switched. A missing cache file only sends the next request down
-		 * the slow path, which reads the configuration that applies from then on.
+		 * Removes every cache file the premium service wrote, the file that records where WordPress is
+		 * (wp_root_file_path()), and the directory when it is then empty. Used when this plugin is deactivated and when the
+		 * WPMU mode is switched. A missing cache file only sends the next request down the slow path, which reads the
+		 * configuration that applies from then on.
 		 *
 		 * @since   45.1
+		 * @since   45.5    Also removes the file that records where WordPress is.
 		 *
 		 * @return  void
 		 */
 		public static function delete_cache_files() {
 			$dir = self::cache_dir();
 
-			$cache_files = glob( $dir . '/mlda-key-*.php' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_glob
+			$cache_files = glob( $dir . '/mlda-*.php' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_glob
 
 			if ( is_array( $cache_files ) ) {
 				foreach ( $cache_files as $cache_file ) {
@@ -184,6 +236,61 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 		}
 
 		/**
+		 * The folder above wp-content, where bootstrap_wp() looks for wp-load.php first, as before 45.5. Plain PHP.
+		 *
+		 * @since   45.5
+		 *
+		 * @return  string
+		 */
+		public static function default_wp_root() {
+			return dirname( __DIR__, 4 );
+		}
+
+		/**
+		 * The folder bootstrap_wp() loads WordPress from: the default folder when it holds wp-load.php, or else the folder
+		 * that Media_Library_Protection_Helpers::remember_wp_root() recorded. False when neither applies. Plain PHP,
+		 * because it runs before WordPress loads.
+		 *
+		 * @since   45.5
+		 *
+		 * @return  string|false
+		 */
+		public static function wp_root() {
+			$default = self::default_wp_root();
+
+			if ( is_file( $default . '/wp-load.php' ) ) {
+				return $default;
+			}
+
+			return self::read_wp_root_file();
+		}
+
+		/**
+		 * The file in which Media_Library_Protection_Helpers::remember_wp_root() records where WordPress is.
+		 *
+		 * @since   45.5
+		 *
+		 * @return  string
+		 */
+		public static function wp_root_file_path() {
+			return self::cache_dir() . '/mlda-wp-root.php';
+		}
+
+		/**
+		 * The content of that file for a WordPress folder, as read_wp_root_file() reads it: as text, never executed. It
+		 * also records this cache folder, so that a copy of the file that came along with another website is ignored.
+		 * Only called inside WordPress.
+		 *
+		 * @since   45.5
+		 *
+		 * @param   string $wp_root
+		 * @return  string
+		 */
+		public static function wp_root_file_contents( $wp_root ) {
+			return '<?php exit; /* ' . rawurlencode( $wp_root ) . '|' . rawurlencode( wp_normalize_path( self::cache_dir() ) ) . ' */';
+		}
+
+		/**
 		 * Serves the file from $this->upload_dir in $this->mode.
 		 *
 		 * @since   45.1
@@ -196,10 +303,7 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 			$file_name = str_replace( array( "\r", "\n", '"' ), '', basename( $full_path ) );
 
 			if ( ! file_exists( $full_path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_exists
-				$this->deny_access(
-					'The requested file could not be found. Please verify the link or contact support if you believe this is an error.',
-					404
-				);
+				$this->not_found();
 			}
 
 			if ( ! is_readable( $full_path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_readable
@@ -263,12 +367,13 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 		 * directory.
 		 *
 		 * @since   45.1
+		 * @since   45.5    Takes the cache file that handle() has read.
 		 *
+		 * @param   false|array{key:string,basedir:string,mode:string,public:bool} $cache
 		 * @return  void
 		 */
-		private function try_fast_path() {
+		private function try_fast_path( $cache ) {
 			$blog_id = $this->site_id === null ? 1 : $this->site_id;
-			$cache   = $this->read_cache_file( $blog_id );
 
 			if ( $cache === false ) {
 				return;
@@ -340,10 +445,7 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 			$expected_id = $owner_id === null ? (int) get_main_site_id( get_main_network_id() ) : $owner_id;
 
 			if ( get_current_blog_id() !== $expected_id ) {
-				$this->deny_access(
-					'The requested file could not be found. Please verify the link or contact support if you believe this is an error.',
-					404
-				);
+				$this->not_found();
 			}
 		}
 
@@ -577,7 +679,14 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 				define( 'WP_USE_THEMES', false );
 			}
 
-			require_once dirname( __DIR__, 4 ) . '/wp-load.php';
+			$wp_root = self::wp_root();
+
+			// Fails closed, as require_once did before 45.5 for a missing wp-load.php.
+			if ( $wp_root === false ) {
+				$this->deny_access( 'The requested file could not be processed at this time. Please try again later or contact support for assistance.', 500 );
+			}
+
+			require_once $wp_root . '/wp-load.php';
 		}
 
 		/**
@@ -705,6 +814,84 @@ if ( ! class_exists( '\Wpo\Core\Secure_Download_Handler' ) ) {
 			$converted = sapi_windows_cp_conv( sapi_windows_cp_get( 'ansi' ), 65001, $value );
 
 			return is_string( $converted ) ? $converted : $value;
+		}
+
+		/**
+		 * Answers a test request of Media_Library_Protection_Helpers::probe() with 204 and the request's token, which
+		 * handle() has checked to be 32 hex characters. Never cached, so that every probe reaches the handler.
+		 *
+		 * @since   45.5
+		 *
+		 * @param   string $token
+		 * @return  never
+		 */
+		private static function answer_probe( $token ) {
+			http_response_code( 204 );
+			header( 'Cache-Control: no-store' );
+			header( self::PROBE_HEADER . ': ' . $token );
+			exit;
+		}
+
+		/**
+		 * The folder Media_Library_Protection_Helpers::remember_wp_root() recorded, when it still holds WordPress and the
+		 * file was written for this cache folder. A copy of the file that came along with another website (e.g. from
+		 * staging to production) therefore never loads that website's WordPress. Read as text, never executed.
+		 *
+		 * @since   45.5
+		 *
+		 * @return  string|false
+		 */
+		private static function read_wp_root_file() {
+			$path = self::wp_root_file_path();
+
+			if ( ! is_readable( $path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_readable
+				return false;
+			}
+
+			$raw = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+
+			if ( $raw === false || preg_match( '#/\* ([^|*\s]+)\|([^|*\s]+) \*/#', $raw, $matches ) !== 1 ) {
+				return false;
+			}
+
+			$wp_root        = rawurldecode( $matches[1] );
+			$recorded_cache = realpath( rawurldecode( $matches[2] ) );
+
+			if ( $recorded_cache === false || $recorded_cache !== realpath( self::cache_dir() ) ) {
+				return false;
+			}
+
+			return is_file( $wp_root . '/wp-load.php' ) && is_file( $wp_root . '/wp-settings.php' ) ? $wp_root : false;
+		}
+
+		/**
+		 * Refuses the request with the handler's usual 404, which doesn't tell a missing file from a refused one.
+		 *
+		 * @since   45.5
+		 *
+		 * @return  never
+		 */
+		private function not_found() {
+			$this->deny_access( 'The requested file could not be found. Please verify the link or contact support if you believe this is an error.', 404 );
+		}
+
+		/**
+		 * Whether the owner site's scenario requires signing in, so that Media Library Protection actually protects its
+		 * files. Only after WordPress has loaded. False when WPO365 | LOGIN isn't loaded, e.g. while it is inactive.
+		 *
+		 * @since   45.5
+		 *
+		 * @return  bool
+		 */
+		private static function protecting_scenario() {
+
+			if ( ! class_exists( '\Wpo\Services\Options_Service' ) ) {
+				return false;
+			}
+
+			$scenario = \Wpo\Services\Options_Service::get_global_string_var( 'auth_scenario' );
+
+			return $scenario === 'intranet' || $scenario === 'intranetAuthOnly';
 		}
 	}
 }

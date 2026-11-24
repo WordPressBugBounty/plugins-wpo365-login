@@ -3,7 +3,7 @@ Contributors: wpo365
 Tags: Microsoft, SSO, PowerBI, SharePoint, Email
 Requires at least: 5.0
 Tested up to: 7.1
-Stable tag: 45.4
+Stable tag: 45.5
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -236,6 +236,10 @@ Please check out [our online FAQs](https://docs.wpo365.com/category/26-support) 
 
 == Upgrade Notice ==
 
+= v45.5 =
+
+Using Media Library Protection (formerly "Require login for the Media Folder") update the WPO365 premium plugin too, then switch the option off and on again: its rules move to the uploads folder, which closes cases where Media Library items were not protected.
+
 = v45.1 =
 
 "Require login for the Media Folder" is available again on multisite networks. Update the WPO365 premium plugin too, then switch the option off and on again on networks that still have it switched on, and review the WPO365 health messages.
@@ -249,6 +253,17 @@ Please check the [online change log](https://www.wpo365.com/change-log/) for upg
 == Changelog ==
 
 Also available [online](https://www.wpo365.com/change-log/).
+
+= v45.5 =
+
+* Security: Media Library Protection (formerly "Require login for the Media Folder") now writes its rules into the .htaccess file of the uploads folder. Until now, Media Library items could be opened without signing in when another plugin had added rewrite rules to that file, or when WordPress was installed in a subfolder. After updating WPO365 | LOGIN and the premium plugin, please switch the option off and on again on the plugin's "Roles + Access" configuration page. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Security: Updated phpseclib to version 3.0.59 (was 3.0.58), which patches [GHSA-q4pw-cp3q-jxmp](https://github.com/phpseclib/phpseclib/security/advisories/GHSA-q4pw-cp3q-jxmp). WPO365 doesn't use the affected code. [LOGIN, MAILER]
+* Improvement: Media Library Protection now also works when the WordPress core files and the wp-content folder are in separate folders (e.g. Bedrock). [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Improvement: While Media Library Protection is switched on, WPO365 now checks with a test request that requests for Media Library items reach it (e.g. on nginx), and shows a warning in the WordPress admin when they don't. The plugin self-test includes the same check. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Improvement: Signing out now also removes the Media Library Protection cookie, so the user has to sign in again before they can view Media Library items. [ESSENTIALS, ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Improvement: The "M365 Apps" card on the WPO365 dashboard now has a working switch to enable the apps, instead of always showing them as enabled. [LOGIN]
+* Improvement: The WPO365 dashboard has a new "Media Library Protection" card to switch the feature on and off. [LOGIN]
+* Fix: Media Library Protection now also works on hosts that rewrite requests before they reach the WPO365 plugin, such as WP Engine's rules engine, where Media Library items returned a 404 (not found) response until now. [LOGIN]
 
 = v45.4 =
 

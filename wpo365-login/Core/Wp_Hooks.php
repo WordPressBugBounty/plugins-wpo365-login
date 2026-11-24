@@ -143,9 +143,18 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				Compatibility_Helpers::check_unsupported_media_folder_protection();
 				Compatibility_Helpers::check_media_folder_rules_not_applied();
 
+				// Before the layout check, which reports when WordPress can't be found for requests for Media Library items.
+				if ( Options_Service::get_global_boolean_var( 'block_direct_media_access' ) ) {
+					Media_Library_Protection_Helpers::remember_wp_root();
+				}
+
 				// WPO365 | MS GRAPH MAILER ships its own copy of Compatibility_Helpers, which may be older and win the autoload.
 				if ( method_exists( '\Wpo\Core\Compatibility_Helpers', 'check_media_folder_layout' ) ) {
 					Compatibility_Helpers::check_media_folder_layout();
+				}
+
+				if ( method_exists( '\Wpo\Core\Compatibility_Helpers', 'check_media_folder_routing' ) ) {
+					Compatibility_Helpers::check_media_folder_routing();
 				}
 
 				Compatibility_Helpers::check_media_folder_cache_writable();
@@ -677,16 +686,36 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 				// Also on a page response, so that the images on that page already carry the cookie.
 				if ( method_exists( '\Wpo\Services\Secure_Download_Service', 'maybe_set_cookie' ) ) {
-					add_action(
-						'template_redirect',
-						function () {
-							$service = new \Wpo\Services\Secure_Download_Service();
-							$service->maybe_set_cookie();
-						},
-						1
-					);
+					$maybe_set_mlda_cookie = function () {
+						$service = new \Wpo\Services\Secure_Download_Service();
+						$service->maybe_set_cookie();
+					};
+
+					add_action( 'template_redirect', $maybe_set_mlda_cookie, 1 );
+
+					/**
+					 * @since 45.5  Also on the WP Admin pages that show media: the Media Library and the editors' media picker.
+					 *              Otherwise each thumbnail loads WordPress until the first response has set the cookie.
+					 *              These hooks fire before WP Admin sends any output.
+					 */
+					foreach ( array( 'load-upload.php', 'load-post.php', 'load-post-new.php', 'load-site-editor.php' ) as $media_screen ) {
+						add_action( $media_screen, $maybe_set_mlda_cookie );
+					}
 				}
 			}
+
+			// Signing out removes the Media Library Protection cookies, also where the option is off: on a network
+			// another site may have it on. WordPress fires clear_auth_cookie inside wp_logout(), before the wp_logout
+			// hooks that may redirect and exit. Checked inside, so that the premium class only loads when a user signs out.
+			add_action(
+				'clear_auth_cookie',
+				function () {
+					if ( method_exists( '\Wpo\Services\Secure_Download_Service', 'clear_cookies' ) ) {
+						$service = new \Wpo\Services\Secure_Download_Service();
+						$service->clear_cookies();
+					}
+				}
+			);
 
 			// Enqueue wpo365-rewriteai scripts and styles when the feature is enabled.
 			if ( Options_Service::get_global_boolean_var( 'use_rewrite_ai' ) ) {

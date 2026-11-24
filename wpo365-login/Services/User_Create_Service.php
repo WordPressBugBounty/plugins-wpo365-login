@@ -159,9 +159,6 @@ if ( ! class_exists( '\Wpo\Services\User_Create_Service' ) ) {
 			wp_new_user_notification( $wp_usr_id, null, 'both' );
 			remove_filter( 'allow_password_reset', '\Wpo\Services\User_Create_Service::temporarily_allow_password_reset', PHP_INT_MAX );
 
-			Wpmu_Helpers::mu_delete_transient( 'wpo365_upgrade_dismissed' );
-			Wpmu_Helpers::mu_set_transient( 'wpo365_user_created', gmdate( 'd' ), 1209600 );
-
 			return $wp_usr_id;
 		}
 
