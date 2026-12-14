@@ -10,7 +10,9 @@ use Wpo\Core\Compatibility_Helpers;
 use Wpo\Core\Permissions_Helpers;
 use Wpo\Core\Url_Helpers;
 use Wpo\Core\WordPress_Helpers;
+use Wpo\Graph\Power_Bi_Embed_Requests;
 use Wpo\Services\Access_Token_Service;
+use Wpo\Services\Authentication_Service;
 use Wpo\Services\Graph_Service;
 use Wpo\Services\Log_Service;
 use Wpo\Services\Options_Service;
@@ -78,22 +80,32 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 			 *
 			 * Reasons to do so, in the order they are evaluated:
 			 *
-			 * a) the endpoint cannot be served with application-level permissions at all - /me needs a user,
-			 *    Copilot is delegated-only and Microsoft Graph's search API does not accept an app-only token;
-			 * b) the endpoint could be, but the app did not ask for it;
-			 * c) the scope itself requires delegated access e.g. Yammer or SharePoint;
-			 * d) the administrator did not allow application-level permissions for the endpoint; or
-			 * e) the application permission (or .default resource) requested is not allow-listed.
+			 * - the endpoint cannot be served with application-level permissions at all: /me needs a user,
+			 *   Copilot is delegated-only and Microsoft Graph's search API does not accept an app-only token;
+			 * - the scope itself requires delegated access e.g. Yammer or SharePoint;
+			 * - the app did not ask for application-level permissions (see below);
+			 * - the administrator did not allow application-level permissions for the endpoint; or
+			 * - the application permission (or .default resource) requested is not allow-listed.
 			 *
-			 * Cause (b) applies to every endpoint once the app identified itself, because then the mode comes
-			 * from the app's own configuration. For an app that did not - a deprecated [pintra] shortcode app,
-			 * or an app bundle older than 45.0 - it applies only to the endpoints whose apps set the
-			 * "application" body parameter from their configuration, because elsewhere it cannot be trusted.
+			 * An app that identified itself has its token mode decided by its configuration. For an app that did not -
+			 * a deprecated [pintra] shortcode app, or an app bundle older than 45.0 - the "application" body parameter is
+			 * only taken at face value for /drives and /sites, whose apps set it from their configuration.
+			 *
+			 * @since 46.0  Elsewhere such an app's request is sent with the permissions of the user first ($delegated_first),
+			 *              e.g. the Employee Directory or the Calendar. Only when no access token can be used on the user's
+			 *              behalf, it's sent with application-level permissions instead - if those are allowed. Before, the
+			 *              administrator's choice to allow application-level permissions for the endpoint decided.
 			 */
-			$refused_reason = '';
-			$use_delegated  = in_array( $endpoint, array( '/copilot', '/me', '/search' ), true )
-				|| ( ! $application && ( $app_instance !== null || in_array( $endpoint, array( '/drives', '/sites' ), true ) ) )
+			$refused_reason  = '';
+			$delegated_only  = in_array( $endpoint, array( '/copilot', '/me', '/search' ), true )
 				|| Permissions_Helpers::must_use_delegate_access_for_scope( $scope );
+			$delegated_first = ! $delegated_only
+				&& ! $application
+				&& $app_instance === null
+				&& ! in_array( $endpoint, array( '/drives', '/sites' ), true );
+			$use_delegated   = $delegated_only
+				|| $delegated_first
+				|| ( ! $application && ( $app_instance !== null || in_array( $endpoint, array( '/drives', '/sites' ), true ) ) );
 
 			if ( ! $use_delegated && $endpoint_config === false ) {
 				$use_delegated  = true;
@@ -115,19 +127,92 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				}
 			}
 
-			if ( ! empty( $refused_reason ) ) {
-				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $refused_reason ) );
+			/**
+			 * @since 46.0  WPO365 only acts on behalf of a user whose Microsoft session is valid, also when the REST API
+			 *              has been freed from authentication and the Graph permission level doesn't require a user who
+			 *              signed in with Microsoft. An expired session is normal (e.g. a page left open), so it's only
+			 *              logged as DEBUG.
+			 */
+			$expired_session      = $use_delegated ? self::expired_microsoft_session() : null;
+			$has_delegated_access = $use_delegated && $expired_session === null && Access_Token_Service::user_has_delegated_access( get_current_user_id() );
+			$delegated_problem    = '';
+			$token_error          = null;
+
+			if ( $delegated_first ) {
+
+				if ( $expired_session !== null ) {
+					$delegated_problem = 'the user\'s session has expired';
+				} elseif ( ! $has_delegated_access ) {
+					$delegated_problem = 'the user didn\'t sign in with Microsoft or no client secret has been configured';
+				} else {
+					// Requested here, and then reused by Graph_Service::fetch(), to tell a token problem apart from a failed request.
+					$access_token = Access_Token_Service::get_access_token( $scope );
+
+					if ( is_wp_error( $access_token ) ) {
+						$token_error       = $access_token;
+						$delegated_problem = sprintf( 'no access token could be obtained for the user [Error: %s]', $access_token->get_error_message() );
+					}
+				}
+
+				if ( ! empty( $delegated_problem ) ) {
+					$app_only_problem = self::app_only_fallback_problem( $endpoint, $endpoint_config, $scope );
+
+					if ( ! empty( $app_only_problem ) && $expired_session !== null ) {
+						Log_Service::write_log( 'DEBUG', sprintf( '%s -> Refused to request "%s", because the user\'s session has expired and %s', __METHOD__, $endpoint, $app_only_problem ) );
+						return $expired_session;
+					}
+
+					if ( ! empty( $app_only_problem ) ) {
+						$warning = sprintf(
+							'WPO365 could not request "%s" on behalf of the current user, because %s, and %s. The request was refused. %s',
+							$endpoint,
+							$delegated_problem,
+							$app_only_problem,
+							self::delegated_fix_hint( $has_delegated_access, $scope, $token_error )
+						);
+						Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $warning ) );
+
+						return $has_delegated_access
+							? new \WP_Error( 'fetch_error', self::client_error_message( $warning, 'The request to Microsoft 365 could not be completed.' ), array( 'status' => 500 ) )
+							: new \WP_Error( 'not_authorized', self::client_error_message( $warning, 'This content is only available to a user who signed in with Microsoft.' ), array( 'status' => 403 ) );
+					}
+
+					// Falls back to application-level permissions, without falling back to the user's permissions again.
+					$use_delegated = false;
+				}
 			}
 
-			// Nothing can be requested on behalf of a user who never signed in with Microsoft.
-			if ( $use_delegated && ! Access_Token_Service::user_has_delegated_access( get_current_user_id() ) ) {
-				$warning = sprintf(
-					'%s Please sign in with Microsoft first, or - if this app should be available to visitors who do not sign in - configure the app for application-level permissions and allow those for the endpoint "%s" on the plugin\'s Integration configuration page.',
-					! empty( $refused_reason ) ? $refused_reason : sprintf( 'The endpoint "%s" can only be requested with the permissions of a user.', $endpoint ),
-					$endpoint
-				);
+			// An expired session: the user must sign in again, see expired_microsoft_session().
+			if ( ! $delegated_first && $use_delegated && $expired_session !== null ) {
+				Log_Service::write_log( 'DEBUG', sprintf( '%s -> Refused to request "%s", because the user\'s session has expired', __METHOD__, $endpoint ) );
+				return $expired_session;
+			}
+
+			/**
+			 * Nothing can be requested on behalf of a user who never signed in with Microsoft, or for whom no access
+			 * token can be obtained (e.g. no client secret has been configured).
+			 *
+			 * @since 46.0  One WARN per refused request, which includes the reason why application-level permissions
+			 *              weren't used. The hint to configure the app for application-level permissions is only added
+			 *              when that reason doesn't already say what to do.
+			 */
+			if ( ! $delegated_first && $use_delegated && ! $has_delegated_access ) {
+				$warning = ! empty( $refused_reason )
+					? sprintf(
+						'%s The request was refused, because WPO365 cannot act on behalf of the current user: the user didn\'t sign in with Microsoft, or no client secret has been configured.',
+						$refused_reason
+					)
+					: sprintf(
+						'The endpoint "%1$s" can only be requested with the permissions of a user. The request was refused, because WPO365 cannot act on behalf of the current user: the user didn\'t sign in with Microsoft, or no client secret has been configured. If this app should be available to visitors who don\'t sign in, configure it for application-level permissions and allow those for the endpoint "%1$s" on the plugin\'s Integration configuration page.',
+						$endpoint
+					);
 				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $warning ) );
 				return new \WP_Error( 'not_authorized', self::client_error_message( $warning, 'This content is only available to a user who signed in with Microsoft.' ), array( 'status' => 403 ) );
+			}
+
+			// Only now that the request is sent with the user's permissions.
+			if ( ! empty( $refused_reason ) ) {
+				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $refused_reason ) );
 			}
 
 			$request_service = Request_Service::get_instance();
@@ -148,8 +233,8 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				}
 			}
 
-			// No delegated fallback when the app explicitly asked for application-level permissions.
-			$result = Graph_Service::fetch( $query, $method, $binary, $headers, $use_delegated, false, $data, $scope, 'WARN', ! $application );
+			// No delegated fallback when the app explicitly asked for application-level permissions, or when application-level permissions already are the fallback.
+			$result = Graph_Service::fetch( $query, $method, $binary, $headers, $use_delegated, false, $data, $scope, 'WARN', ! $application && empty( $delegated_problem ) );
 
 			if ( ! empty( $request->get_item( 'http_request_args' ) ) ) {
 				$request->remove_item( 'http_request_args' );
@@ -157,11 +242,43 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 			}
 
 			if ( \is_wp_error( $result ) ) {
+
+				if ( ! empty( $delegated_problem ) ) {
+					$warning = sprintf(
+						'WPO365 could not request "%s" on behalf of the current user, because %s, and the request with application-level permissions failed as well [Error: %s]. %s',
+						$endpoint,
+						$delegated_problem,
+						$result->get_error_message(),
+						self::delegated_fix_hint( $has_delegated_access, $scope, $token_error, $expired_session !== null )
+					);
+					Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $warning ) );
+					return new \WP_Error( 'fetch_error', self::client_error_message( $warning, 'The request to Microsoft 365 could not be completed.' ), array( 'status' => 500 ) );
+				}
+
 				$error_message = ! empty( $refused_reason )
 					? sprintf( '%s [Error: %s]', $refused_reason, $result->get_error_message() )
 					: $result->get_error_message();
 				Log_Service::write_log( 'ERROR', sprintf( '%s -> Failed to fetch from Microsoft Graph. [Error: %s]', __METHOD__, $error_message ) );
 				return new \WP_Error( 'fetch_error', self::client_error_message( $error_message, 'The request to Microsoft 365 could not be completed.' ), array( 'status' => 500 ) );
+			}
+
+			// A token problem is the administrator's to fix, also when application-level permissions could be used instead.
+			if ( ! empty( $delegated_problem ) ) {
+
+				if ( $has_delegated_access ) {
+					Log_Service::write_log(
+						'WARN',
+						sprintf(
+							'%s -> WPO365 could not request "%s" on behalf of the current user, because %s. The request was sent with application-level permissions instead. %s',
+							__METHOD__,
+							$endpoint,
+							$delegated_problem,
+							self::delegated_fix_hint( true, $scope, $token_error )
+						)
+					);
+				} else {
+					Log_Service::write_log( 'DEBUG', sprintf( '%s -> "%s" was requested with application-level permissions, because %s', __METHOD__, $endpoint, $delegated_problem ) );
+				}
 			}
 
 			// The payload is expected to return the 302 Location header e.g. a pre-authenticated downloadUrl.
@@ -219,65 +336,6 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				? ( is_array( $body['data'] ) ? $body['data'] : json_decode( $body['data'], true ) )
 				: '';
 
-			if ( WordPress_Helpers::stripos( $scope, 'https://analysis.windows.net/powerbi/api/.default' ) === 0 ) {
-
-				if ( ! empty( $data ) && is_array( $data ) && array_key_exists( 'identities', $data ) ) {
-					$wp_usr           = wp_get_current_user();
-					$identities_count = count( $data['identities'] );
-
-					for ( $i = 0; $i < $identities_count; $i++ ) {
-
-						if ( ! empty( $data['identities'][ $i ]['username'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['username'], 'wp_' ) === 0 ) {
-							$key                                  = str_replace( 'wp_', '', $data['identities'][ $i ]['username'] );
-							$data['identities'][ $i ]['username'] = $wp_usr->{$key};
-						}
-
-						if ( ! empty( $data['identities'][ $i ]['username'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['username'], 'meta_' ) === 0 ) {
-							$key                                  = str_replace( 'meta_', '', $data['identities'][ $i ]['username'] );
-							$username                             = get_user_meta( $wp_usr->ID, $key, true );
-							$data['identities'][ $i ]['username'] = ! empty( $username ) ? $username : '';
-						}
-
-						if ( ! empty( $data['identities'][ $i ]['customData'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['customData'], 'wp_' ) === 0 ) {
-							$key                                    = str_replace( 'wp_', '', $data['identities'][ $i ]['customData'] );
-							$data['identities'][ $i ]['customData'] = $wp_usr->{$key};
-						}
-
-						if ( ! empty( $data['identities'][ $i ]['customData'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['customData'], 'meta_' ) === 0 ) {
-							$key                                    = str_replace( 'meta_', '', $data['identities'][ $i ]['customData'] );
-							$custom_data                            = get_user_meta( $wp_usr->ID, $key, true );
-							$data['identities'][ $i ]['customData'] = ! empty( $custom_data ) ? $custom_data : '';
-						}
-
-						if ( ! empty( $data['identities'][ $i ]['roles'] ) && is_string( $data['identities'][ $i ]['roles'] ) ) {
-
-							if ( WordPress_Helpers::stripos( $data['identities'][ $i ]['roles'], 'meta_' ) === 0 ) {
-								$key                               = str_replace( 'meta_', '', $data['identities'][ $i ]['roles'] );
-								$roles                             = get_user_meta( $wp_usr->ID, $key );
-								$roles                             = ! empty( $roles ) && ! is_array( $roles )
-									? $roles                       = array( $roles )
-									: (
-										( ! empty( $roles )
-											? $roles
-											: array() )
-									);
-								$data['identities'][ $i ]['roles'] = $roles;
-							} else {
-								// Data is formatted as a string, which is incorrect.
-								Log_Service::write_log( 'WARN', sprintf( '%s -> Token request JSON formatting error: Found string "%s" for identities.[%d].roles. Array expected.', __METHOD__, $data['identities'][ $i ]['roles'], $i ) );
-								$data['identities'][ $i ]['roles'] = array( $data['identities'][ $i ]['roles'] );
-							}
-						}
-
-						if ( ! empty( $data['identities'][ $i ]['datasets'] ) && is_string( $data['identities'][ $i ]['datasets'] ) ) {
-							// Data is formatted as a string, which is incorrect.
-							Log_Service::write_log( 'WARN', sprintf( '%s -> Token request JSON formatting error: Found string "%s" for identities.[%d].datasets. Array expected.', __METHOD__, $data['identities'][ $i ]['datasets'], $i ) );
-							$data['identities'][ $i ]['datasets'] = array( $data['identities'][ $i ]['datasets'] );
-						}
-					}
-				}
-			}
-
 			$app_instance = self::resolve_app_instance( isset( $body['appId'] ) ? $body['appId'] : null );
 
 			if ( is_wp_error( $app_instance ) ) {
@@ -288,7 +346,6 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 			$binary  = ! empty( $body['binary'] ) ? filter_var( $body['binary'], FILTER_VALIDATE_BOOLEAN ) : false;
 			$headers = ! empty( $body['headers'] ) && \is_array( $body['headers'] ) ? $body['headers'] : array();
 			$method  = ! empty( $body['method'] ) ? \strtoupper( $body['method'] ) : 'GET';
-			$data    = is_array( $data ) ? wp_json_encode( $data ) : '';
 
 			// An app that identified itself has its token mode decided by its configuration, not by its request.
 			$application = $app_instance !== null
@@ -309,6 +366,57 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $refused_reason ) );
 			}
 
+			/**
+			 * @since 46.0  A request that carries the website's own Power BI token is only sent when a Power BI
+			 *              configuration on this website - a saved app, or a [pintra] shortcode on a post the user may
+			 *              use - produces it, and then with that configuration's URL and body, never the ones the browser
+			 *              sent. Administrators are exempt, so that the wizard can preview changes that aren't saved yet.
+			 */
+
+			$power_bi_app_only = $application
+				? self::is_power_bi_scope( $app_only['scope'] )
+				: Access_Token_Service::is_power_bi_app_only_scope( $scope );
+
+			$app_id = isset( $body['appId'] ) ? $body['appId'] : null;
+
+			// A [pintra] app identifies itself with the post it is on, or with -1. For anybody but an administrator the
+			// configuration that matched decides, so that a caller can't make this up.
+			$is_pintra_app = Power_Bi_Embed_Requests::post_id_from_app_id( $app_id ) > 0 || ( is_numeric( $app_id ) && intval( $app_id ) === -1 );
+
+			if ( $power_bi_app_only && ! Permissions_Helpers::user_is_admin( wp_get_current_user() ) ) {
+				$embed_request = Power_Bi_Embed_Requests::resolve( $app_instance, $app_id, $method, $url, $data );
+
+				if ( is_wp_error( $embed_request ) ) {
+					Log_Service::write_log(
+						'WARN',
+						sprintf(
+							'%s -> Refused a Power BI request with application-level permissions [user: %d, app: %s]: %s',
+							__METHOD__,
+							get_current_user_id(),
+							is_scalar( $app_id ) ? $app_id : '',
+							$embed_request->get_error_message()
+						)
+					);
+					return new \WP_Error( 'not_authorized', 'This request to Microsoft 365 is not allowed.', array( 'status' => 403 ) );
+				}
+
+				$url           = $embed_request['url'];
+				$data          = $embed_request['data'];
+				$is_pintra_app = $embed_request['source'] === 'pintra';
+				$headers       = $method === 'POST'
+					? array(
+						'Accept'       => 'application/json',
+						'Content-Type' => 'application/json',
+					)
+					: array( 'Accept' => 'application/json' );
+			}
+
+			if ( $power_bi_app_only || Access_Token_Service::is_power_bi_app_only_scope( $scope ) ) {
+				$data = self::fill_power_bi_identities( $data );
+			}
+
+			$data = is_array( $data ) ? wp_json_encode( $data ) : '';
+
 			// Fix possible wrong headers.
 			foreach ( $headers as $key => $value ) {
 
@@ -318,9 +426,38 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				}
 			}
 
-			$access_token = $application
-				? Access_Token_Service::get_app_only_access_token( $app_only['scope'], $app_only['permission'] )
-				: Access_Token_Service::get_access_token( $scope );
+			if ( $application ) {
+				$access_token = Access_Token_Service::get_app_only_access_token( $app_only['scope'], $app_only['permission'] );
+			} elseif ( Access_Token_Service::is_power_bi_app_only_scope( $scope ) ) {
+				// A website not configured for application-level access embeds Power BI with the sign-in app registration.
+
+				/**
+				 * @since 46.0  Asks the administrator to re-create the app, when a [pintra] app or the website's
+				 *              configuration is the reason this legacy support is used. Not when a caller merely asked for
+				 *              it, which would show the warning on a website that doesn't need it.
+				 */
+
+				if ( $is_pintra_app || ! empty( $refused_reason ) ) {
+					Compatibility_Helpers::compat_warning(
+						sprintf(
+							'%s -> A Power BI app on this website requests its Power BI token with your single sign-on app registration, because application-level access hasn\'t been set up for it. This legacy fallback will be removed in a future update. To fix it, save the app under WP Admin > WPO365 > <a href="#apps">M*365 Apps</a>, which sets up application-level access. An app added with the [pintra] shortcode must first be re-created there, and its shortcode replaced.',
+							__METHOD__
+						)
+					);
+				}
+
+				$access_token = Access_Token_Service::get_power_bi_app_only_access_token( $scope );
+			} else {
+				// @since 46.0 Only on behalf of a user whose Microsoft session is valid.
+				$expired_session = self::expired_microsoft_session();
+
+				if ( $expired_session !== null ) {
+					Log_Service::write_log( 'DEBUG', sprintf( '%s -> Refused to send a request to %s, because the user\'s session has expired', __METHOD__, wp_parse_url( $url, PHP_URL_HOST ) ) );
+					return $expired_session;
+				}
+
+				$access_token = Access_Token_Service::get_access_token( $scope );
+			}
 
 			if ( is_wp_error( $access_token ) ) {
 				$error_message = ! empty( $refused_reason )
@@ -491,6 +628,14 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $refused_reason ) );
 			}
 
+			// @since 46.0 Only on behalf of a user whose Microsoft session is valid.
+			$expired_session = $application ? null : self::expired_microsoft_session();
+
+			if ( $expired_session !== null ) {
+				Log_Service::write_log( 'DEBUG', sprintf( '%s -> Refused to send a batch request, because the user\'s session has expired', __METHOD__ ) );
+				return $expired_session;
+			}
+
 			$access_token = $application
 				? Access_Token_Service::get_app_only_access_token( $app_only['scope'], $app_only['permission'] )
 				: Access_Token_Service::get_access_token( $scope );
@@ -580,6 +725,12 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 
 			$scope = sanitize_text_field( urldecode( $body['scope'] ) );
 
+			// This route hands the token to the browser, so it must be the user's and never the website's.
+			if ( Access_Token_Service::is_power_bi_app_only_scope( $scope ) ) {
+				Log_Service::write_log( 'WARN', sprintf( '%s -> Refused to request an access token with application-level permissions for scope %s on behalf of user %d.', __METHOD__, $scope, get_current_user_id() ) );
+				return new \WP_Error( 'not_authorized', 'An access token for Microsoft 365 could not be obtained.', array( 'status' => 403 ) );
+			}
+
 			// Currently application level permissions are not supported for proxy requests
 			$access_token = Access_Token_Service::get_access_token( $scope );
 
@@ -588,8 +739,8 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 				return new \WP_Error( 'not_authorized', self::client_error_message( $access_token->get_error_message(), 'An access token for Microsoft 365 could not be obtained.' ), array( 'status' => 403 ) );
 			}
 
-			// This route hands the token to the browser, so it must be the user's and never the website's.
-			if ( self::token_is_app_only( $access_token->access_token ) ) {
+			// @since 46.0 Any token without an "scp" claim, whether or not it carries application roles.
+			if ( Access_Token_Service::is_app_only_token( $access_token->access_token ) ) {
 				Log_Service::write_log( 'ERROR', sprintf( '%s -> Refused to return an access token with application-level permissions.', __METHOD__ ) );
 				return new \WP_Error( 'not_authorized', 'An access token for Microsoft 365 could not be obtained.', array( 'status' => 403 ) );
 			}
@@ -654,6 +805,14 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 			if ( is_wp_error( $endpoint_config ) ) {
 				Log_Service::write_log( 'WARN', sprintf( '%s -> %s', __METHOD__, $endpoint_config->get_error_message() ) );
 				return $endpoint_config;
+			}
+
+			// @since 46.0 Only on behalf of a user whose Microsoft session is valid.
+			$expired_session = self::expired_microsoft_session();
+
+			if ( $expired_session !== null ) {
+				Log_Service::write_log( 'DEBUG', sprintf( '%s -> Refused to upload a file, because the user\'s session has expired', __METHOD__ ) );
+				return $expired_session;
 			}
 
 			// Never an app-only token: this route attaches the credentials of the caller, not those of the website.
@@ -790,34 +949,164 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 		}
 
 		/**
-		 * Whether the access token provided was issued to the website itself instead of to a user.
+		 * Whether the (app-only) scope provided is for Power BI.
 		 *
-		 * An access token with application-level permissions carries the roles granted to the app registration
-		 * and no scopes, where a token issued for a user always carries the scopes consented for that user.
-		 * Testing for both matters: a user can be assigned to an app role too, so roles alone do not identify
-		 * an app-only token.
+		 * @since   46.0
 		 *
-		 * @since   45.0
-		 *
-		 * @param   string $access_token
+		 * @param   string $scope  E.g. https://analysis.windows.net/powerbi/api/.default.
 		 *
 		 * @return  bool
 		 */
-		private static function token_is_app_only( $access_token ) {
+		private static function is_power_bi_scope( $scope ) {
+			$host = wp_parse_url( strval( $scope ), PHP_URL_HOST );
 
-			if ( empty( Access_Token_Service::get_application_roles( $access_token ) ) ) {
-				return false;
+			return is_string( $host ) && strcasecmp( $host, 'analysis.windows.net' ) === 0;
+		}
+
+		/**
+		 * Replaces the placeholders in the effective identities of a Power BI GenerateToken body with the current
+		 * user's values: "wp_<field>" with a field of the WordPress user (or user meta, see WP_User::__get()) and
+		 * "meta_<key>" with a user meta value.
+		 *
+		 * @since   17.0
+		 * @since   46.0    Moved from proxy(). Never reads a secret (see is_secret_user_field()), and a username or
+		 *                  customData placeholder only resolves to a scalar value.
+		 *
+		 * @param   mixed $data  The (decoded) GenerateToken body.
+		 *
+		 * @return  mixed
+		 */
+		private static function fill_power_bi_identities( $data ) {
+
+			if ( empty( $data ) || ! is_array( $data ) || ! array_key_exists( 'identities', $data ) || ! is_array( $data['identities'] ) ) {
+				return $data;
 			}
 
-			$segments = explode( '.', strval( $access_token ) );
+			$wp_usr = wp_get_current_user();
 
-			if ( count( $segments ) !== 3 ) {
-				return false;
+			foreach ( array_keys( $data['identities'] ) as $i ) {
+
+				if ( ! is_array( $data['identities'][ $i ] ) ) {
+					continue;
+				}
+
+				if ( ! empty( $data['identities'][ $i ]['username'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['username'], 'wp_' ) === 0 ) {
+					$key                                  = str_replace( 'wp_', '', $data['identities'][ $i ]['username'] );
+					$data['identities'][ $i ]['username'] = self::user_field_value( $wp_usr, $key );
+				}
+
+				if ( ! empty( $data['identities'][ $i ]['username'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['username'], 'meta_' ) === 0 ) {
+					$key                                  = str_replace( 'meta_', '', $data['identities'][ $i ]['username'] );
+					$username                             = self::user_meta_value( $wp_usr, $key );
+					$data['identities'][ $i ]['username'] = ! empty( $username ) && is_scalar( $username ) ? $username : '';
+				}
+
+				if ( ! empty( $data['identities'][ $i ]['customData'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['customData'], 'wp_' ) === 0 ) {
+					$key                                    = str_replace( 'wp_', '', $data['identities'][ $i ]['customData'] );
+					$data['identities'][ $i ]['customData'] = self::user_field_value( $wp_usr, $key );
+				}
+
+				if ( ! empty( $data['identities'][ $i ]['customData'] ) && WordPress_Helpers::stripos( $data['identities'][ $i ]['customData'], 'meta_' ) === 0 ) {
+					$key                                    = str_replace( 'meta_', '', $data['identities'][ $i ]['customData'] );
+					$custom_data                            = self::user_meta_value( $wp_usr, $key );
+					$data['identities'][ $i ]['customData'] = ! empty( $custom_data ) && is_scalar( $custom_data ) ? $custom_data : '';
+				}
+
+				if ( ! empty( $data['identities'][ $i ]['roles'] ) && is_string( $data['identities'][ $i ]['roles'] ) ) {
+
+					if ( WordPress_Helpers::stripos( $data['identities'][ $i ]['roles'], 'meta_' ) === 0 ) {
+						$key                               = str_replace( 'meta_', '', $data['identities'][ $i ]['roles'] );
+						$roles                             = self::user_meta_value( $wp_usr, $key, false );
+						$roles                             = ! empty( $roles ) && ! is_array( $roles )
+							? array( $roles )
+							: ( ! empty( $roles ) ? $roles : array() );
+						$data['identities'][ $i ]['roles'] = $roles;
+					} else {
+						// Data is formatted as a string, which is incorrect.
+						Log_Service::write_log( 'WARN', sprintf( '%s -> Token request JSON formatting error: Found string "%s" for identities.[%s].roles. Array expected.', __METHOD__, $data['identities'][ $i ]['roles'], $i ) );
+						$data['identities'][ $i ]['roles'] = array( $data['identities'][ $i ]['roles'] );
+					}
+				}
+
+				if ( ! empty( $data['identities'][ $i ]['datasets'] ) && is_string( $data['identities'][ $i ]['datasets'] ) ) {
+					// Data is formatted as a string, which is incorrect.
+					Log_Service::write_log( 'WARN', sprintf( '%s -> Token request JSON formatting error: Found string "%s" for identities.[%s].datasets. Array expected.', __METHOD__, $data['identities'][ $i ]['datasets'], $i ) );
+					$data['identities'][ $i ]['datasets'] = array( $data['identities'][ $i ]['datasets'] );
+				}
 			}
 
-			$claims = json_decode( WordPress_Helpers::base64_url_decode( $segments[1] ) );
+			return $data;
+		}
 
-			return json_last_error() === JSON_ERROR_NONE && empty( $claims->scp );
+		/**
+		 * The value of a field of the WordPress user for a "wp_<field>" placeholder. WP_User::__get() falls back to
+		 * user meta, so e.g. "wp_first_name" works too.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   \WP_User $wp_usr
+		 * @param   string   $key
+		 *
+		 * @return  mixed   A scalar value, or an empty string.
+		 */
+		private static function user_field_value( $wp_usr, $key ) {
+
+			if ( self::is_secret_user_field( $key ) ) {
+				Log_Service::write_log( 'WARN', sprintf( '%s -> A Power BI identity placeholder refers to "%s", which is never read.', __METHOD__, $key ) );
+				return '';
+			}
+
+			$value = $wp_usr->{$key};
+
+			return is_scalar( $value ) ? $value : '';
+		}
+
+		/**
+		 * The user meta value for a "meta_<key>" placeholder.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   \WP_User $wp_usr
+		 * @param   string   $key
+		 * @param   bool     $single
+		 *
+		 * @return  mixed
+		 */
+		private static function user_meta_value( $wp_usr, $key, $single = true ) {
+
+			if ( self::is_secret_user_field( $key ) ) {
+				Log_Service::write_log( 'WARN', sprintf( '%s -> A Power BI identity placeholder refers to "%s", which is never read.', __METHOD__, $key ) );
+				return $single ? '' : array();
+			}
+
+			return get_user_meta( $wp_usr->ID, $key, $single );
+		}
+
+		/**
+		 * Whether a user field or user meta key may not be read: the password (hash), an activation key, session
+		 * tokens, WPO365's own access, refresh and sign-in data, or no key at all (which would read all user meta).
+		 *
+		 * @since   46.0
+		 *
+		 * @param   string $key
+		 *
+		 * @return  bool
+		 */
+		private static function is_secret_user_field( $key ) {
+			$key = strtolower( WordPress_Helpers::trim( strval( $key ) ) );
+
+			if ( $key === '' || in_array( $key, array( 'user_pass', 'user_activation_key', 'session_tokens' ), true ) ) {
+				return true;
+			}
+
+			foreach ( array( 'wpo_access', 'wpo_refresh', 'wpo365_auth', 'wpo365_pkce' ) as $prefix ) {
+
+				if ( strpos( $key, $prefix ) === 0 ) {
+					return true;
+				}
+			}
+
+			return false;
 		}
 
 		/**
@@ -879,6 +1168,11 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 		 */
 		private static function resolve_app_instance( $app_id ) {
 			static $resolved = array();
+
+			// @since 46.0 A [pintra] Power BI app identifies the post it is on ("post-<ID>"); it has no stored configuration.
+			if ( Power_Bi_Embed_Requests::post_id_from_app_id( $app_id ) > 0 ) {
+				return null;
+			}
 
 			$app_id = is_numeric( $app_id ) ? intval( $app_id ) : 0;
 
@@ -1148,6 +1442,7 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 		 * follows (typically AADSTS65001, about a missing consent), which says nothing about the actual cause.
 		 *
 		 * @since   45.0
+		 * @since   46.0    Says the request "needs" the user's permissions, which is also true when it's then refused.
 		 *
 		 * @param   string $endpoint   The endpoint for which application-level permissions are not allowed.
 		 *
@@ -1155,9 +1450,120 @@ if ( ! class_exists( '\Wpo\Graph\Request' ) ) {
 		 */
 		private static function app_only_refused_warning( $endpoint ) {
 			return sprintf(
-				'Application-level permissions are not allowed for the endpoint "%s", so the request was sent with the permissions of the (signed-in) user instead. Go to WP Admin > WPO365 > Integration and check the box next to that endpoint in the list of \'Allowed endpoints\', or re-apply the requirements of the app that sent the request.',
+				'Application-level permissions are not allowed for the endpoint "%s", so the request needs the permissions of the (signed-in) user instead. Go to WP Admin > WPO365 > Integration and check the box next to that endpoint in the list of \'Allowed endpoints\', or re-apply the requirements of the app that sent the request.',
 				$endpoint
 			);
+		}
+
+		/**
+		 * Returns why a request that was meant for the permissions of the user cannot fall back to application-level
+		 * permissions, or an empty string when it can. Applies the same checks as a request that asks for
+		 * application-level permissions, plus whether WPO365 has been configured to use them at all - without that,
+		 * Graph_Service::fetch() would use the permissions of the user instead.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   string $endpoint         The endpoint.
+		 * @param   bool   $endpoint_config  Whether application-level permissions are allowed for the endpoint.
+		 * @param   string $scope            The scope requested by the app.
+		 *
+		 * @return  string
+		 */
+		private static function app_only_fallback_problem( $endpoint, $endpoint_config, $scope ) {
+
+			if ( ! Options_Service::get_aad_option( 'use_app_only_token', true ) ) {
+				return 'WPO365 has not been configured to use application-level permissions';
+			}
+
+			if ( $endpoint_config !== true ) {
+				return sprintf( 'application-level permissions are not allowed for the endpoint "%s"', $endpoint );
+			}
+
+			$resolved = self::resolve_app_only_request( $scope );
+
+			if ( is_wp_error( $resolved ) ) {
+				return $resolved->get_error_code() === 'not_authorized'
+					? sprintf( 'the application-level permission for the scope %s is not allowed', $scope )
+					: sprintf( 'the scope %s does not resolve to an application-level permission', $scope );
+			}
+
+			return '';
+		}
+
+		/**
+		 * Returns the error to respond with when the current user signed in with Microsoft but that session has expired
+		 * (only when a session duration has been configured), or null. A user who never signed in with Microsoft has no
+		 * session that could expire, and has no delegated access either.
+		 *
+		 * @since   46.0
+		 *
+		 * @return  \WP_Error|null  The error of Authentication_Service::has_valid_microsoft_session() (status 401), or null.
+		 */
+		private static function expired_microsoft_session() {
+			$wp_usr_id = get_current_user_id();
+			$session   = Authentication_Service::has_valid_microsoft_session( $wp_usr_id );
+
+			if ( ! is_wp_error( $session ) ) {
+				return null;
+			}
+
+			// A user who never signed in with Microsoft has no session that could expire.
+			$wpo_auth_value = $wp_usr_id > 0 ? get_user_meta( $wp_usr_id, Authentication_Service::USR_META_WPO365_AUTH, true ) : '';
+
+			return ! empty( $wpo_auth_value ) ? $session : null;
+		}
+
+		/**
+		 * Returns what to do when WPO365 cannot act on behalf of the current user, based on why the access token
+		 * request failed.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   bool           $has_delegated_access  Whether the user has an access token or a refresh token, i.e.
+		 *                                                requesting an access token failed.
+		 * @param   string         $scope                 The scope requested by the app.
+		 * @param   \WP_Error|null $token_error           Returned by Access_Token_Service::get_access_token(), if any.
+		 * @param   bool           $session_expired       Whether the user's Microsoft session has expired (46.0).
+		 *
+		 * @return  string
+		 */
+		private static function delegated_fix_hint( $has_delegated_access, $scope, $token_error = null, $session_expired = false ) {
+
+			if ( $session_expired ) {
+				return 'To fix it, the user must sign in with Microsoft again.';
+			}
+
+			if ( ! $has_delegated_access ) {
+				return 'To fix it, make sure that users sign in with Microsoft and that a client secret has been configured on the plugin\'s Integration page.';
+			}
+
+			$code        = is_wp_error( $token_error ) ? strval( $token_error->get_error_code() ) : '';
+			$data        = is_wp_error( $token_error ) ? $token_error->get_error_data() : null;
+			$data        = is_array( $data ) ? $data : array();
+			$error_codes = isset( $data['error_codes'] ) && is_array( $data['error_codes'] ) ? array_map( 'intval', $data['error_codes'] ) : array();
+
+			// The refresh token can no longer be used and was removed, or there's none: only a new sign-in helps.
+			if ( ! empty( $data['refresh_token_removed'] ) || $code === '1030' ) {
+				return 'To fix it, the user must sign out and sign in with Microsoft again.';
+			}
+
+			if ( ! empty( array_intersect( $error_codes, array( 65001, 65004 ) ) ) ) {
+				return sprintf( 'To fix it, grant (admin consent for) the delegated permission %s to the app registration used for sign-in, and have the user sign out and sign in with Microsoft again for the change to take effect.', $scope );
+			}
+
+			if ( isset( $data['error'] ) && strcasecmp( strval( $data['error'] ), 'invalid_client' ) === 0 ) {
+				return 'To fix it, check the client secret on the plugin\'s Integration page, e.g. whether it has expired.';
+			}
+
+			if ( $code === '1025' && empty( Options_Service::get_aad_option( 'application_secret' ) ) ) {
+				return 'To fix it, configure a client secret on the plugin\'s Integration page, and have the user sign out and sign in with Microsoft again.';
+			}
+
+			if ( $code === '1040' ) {
+				return 'To fix it, make sure that the web server can connect to Microsoft.';
+			}
+
+			return 'To fix it, resolve the error shown.';
 		}
 
 		/**

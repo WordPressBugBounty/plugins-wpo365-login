@@ -56,10 +56,23 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 				return;
 			}
 
-			// Logged-on WP-only user
+			/**
+			 * Logged-on WP-only user.
+			 *
+			 * @since 46.0  Only a session that WPO365 did not create (e.g. a sign-in with a WordPress password, or a session
+			 *              from before 46.0) counts as WordPress-only. A session created by a WPO365 sign-in whose WPO365
+			 *              session has gone (e.g. removed by an older version when the user signed out on another device)
+			 *              is signed out, like an expired session.
+			 */
 			if ( is_user_logged_in() && empty( $wpo_auth_value ) ) {
-				Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> User is a Wordpress-only user so no authentication is required' );
-				return;
+
+				if ( ! self::is_wpo365_session( $wp_usr_id ) ) {
+					Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> User is a Wordpress-only user so no authentication is required' );
+					return;
+				}
+
+				Log_Service::write_log( 'DEBUG', sprintf( '%s -> The WPO365 session of user %d has ended, so the user is signed out and sent to Microsoft to sign in again', __METHOD__, $wp_usr_id ) );
+				self::sign_out_and_redirect( $wp_usr_id );
 			}
 
 			// User not logged on
@@ -96,25 +109,8 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 				$auth_expired = ! isset( $wpo_auth->expiry ) || $wpo_auth->expiry < time();
 
 				if ( $auth_expired ) {
-
-					$upn = User_Service::try_get_user_principal_name( $wp_usr_id );
-
-					$login_hint = ! empty( $upn ) ? $upn : null;
-
-					do_action( 'destroy_wpo365_session' );
-
-					// Don't call wp_logout because it may be extended
-					wp_destroy_current_session();
-					wp_clear_auth_cookie();
-					wp_set_current_user( 0 );
-
-					unset( $_COOKIE[ AUTH_COOKIE ] );
-					unset( $_COOKIE[ SECURE_AUTH_COOKIE ] );
-					unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-
 					Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> User logged out because current login not valid anymore (' . $auth_expired . ')' );
-
-					self::redirect_to_sso_start( $login_hint, true );
+					self::sign_out_and_redirect( $wp_usr_id );
 				}
 			} else {
 				Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> Session expiration ignored because the administrator configured a duration of 0' );
@@ -137,9 +133,9 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 			 * a subsite but landed at the main site because of Microsoft redirecting the
 			 * user there immediately after successful authentication.
 			 */
-			$state     = $request->get_item( 'state' );
-			$id_token  = $request->get_item( 'id_token' );
-			$auth_code = $request->get_item( 'code' );
+			$state          = $request->get_item( 'state' );
+			$id_token       = $request->get_item( 'id_token' );
+			$auth_code_hash = $request->get_item( 'auth_code_hash' );
 
 			Wpmu_Helpers::switch_blog( $state );
 
@@ -183,7 +179,10 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 			}
 
 			// Now log on the user
+			// @since 46.0 Marks the WordPress session as created by WPO365, see is_wpo365_session().
+			add_filter( 'attach_session_information', '\Wpo\Services\Authentication_Service::mark_session' );
 			wp_set_auth_cookie( $wp_usr->ID, Options_Service::get_global_boolean_var( 'remember_user' ) );  // Both log user on
+			remove_filter( 'attach_session_information', '\Wpo\Services\Authentication_Service::mark_session' );
 			wp_set_current_user( $wp_usr->ID );       // And set current user
 
 			// Session valid until
@@ -192,13 +191,17 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 			$expiry           = time() + intval( $session_duration );
 
 			// Obfuscated user's wp id
-			$obfuscated_user_id  = $expiry + $wp_usr->ID;
-			$wpo_auth            = new \stdClass();
-			$wpo_auth->expiry    = $expiry;
-			$wpo_auth->ouid      = $obfuscated_user_id;
-			$wpo_auth->upn       = $wpo_usr->upn;
-			$wpo_auth->url       = $GLOBALS['WPO_CONFIG']['url_info']['wp_site_url'];
-			$wpo_auth->auth_code = md5( $auth_code );
+			$obfuscated_user_id = $expiry + $wp_usr->ID;
+			$wpo_auth           = new \stdClass();
+			$wpo_auth->expiry   = $expiry;
+			$wpo_auth->ouid     = $obfuscated_user_id;
+			$wpo_auth->upn      = $wpo_usr->upn;
+			$wpo_auth->url      = $GLOBALS['WPO_CONFIG']['url_info']['wp_site_url'];
+
+			// @since 46.0 Only when this sign-in redeemed a code (authorization code flow), see Router_Service::route_openidconnect_code().
+			if ( ! empty( $auth_code_hash ) ) {
+				$wpo_auth->auth_code = $auth_code_hash;
+			}
 
 			update_user_meta(
 				$wp_usr->ID,
@@ -330,7 +333,10 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 			}
 
 			// Now log on the user
+			// @since 46.0 Marks the WordPress session as created by WPO365, see is_wpo365_session().
+			add_filter( 'attach_session_information', '\Wpo\Services\Authentication_Service::mark_session' );
 			wp_set_auth_cookie( $wp_usr->ID, Options_Service::get_global_boolean_var( 'remember_user' ) );  // Both log user on
+			remove_filter( 'attach_session_information', '\Wpo\Services\Authentication_Service::mark_session' );
 			wp_set_current_user( $wp_usr->ID );       // And set current user
 
 			// Session valid until
@@ -380,12 +386,15 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 		 * to the SSO endpoint wpo/sso/start to initiate SSO.
 		 *
 		 * @since 42.1
+		 * @since 46.0  Answers Wordfence's credentials check instead (see defer_to_login_form_post()).
 		 *
 		 * @param string $login_hint
 		 * @param bool   $check_dual_login
 		 * @return never
 		 */
 		public static function redirect_to_sso_start( $login_hint = '', $check_dual_login = false ) {
+			self::defer_to_login_form_post();
+
 			// Only attempt a dual-login redirect when the feature is actually enabled and
 			// the class is available (premium only). Skips all URL parsing for free-tier
 			// installs and sites that have not enabled either dual-login option.
@@ -394,14 +403,14 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 				\Wpo\Services\Dual_Login_Service::redirect();
 			}
 
-			// Redirect the current request to /wpo/sso/start on the site's home URL.
-			$target = home_url( '/wpo/sso/start' );
+			// Redirect the current request to /wpo/sso/start on the site's home URL (?wpo_sso_start=1 with plain permalinks).
+			$target = Url_Helpers::get_sso_start_url();
 
 			// Ensure it's a clean URL string (belt + suspenders).
 			$target = esc_url_raw( $target );
 
 			if ( ! empty( $login_hint ) && filter_var( $login_hint, FILTER_VALIDATE_EMAIL ) ) {
-				$separator = str_contains( $target, '?' ) ? '&' : '?';
+				$separator = strpos( $target, '?' ) !== false ? '&' : '?';
 				$target   .= $separator . 'login_hint=' . rawurlencode( $login_hint );
 			}
 
@@ -409,7 +418,7 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 			$current_url = Url_Helpers::get_current_url();
 
 			if ( ! empty( $current_url ) ) {
-				$separator = str_contains( $target, '?' ) ? '&' : '?';
+				$separator = strpos( $target, '?' ) !== false ? '&' : '?';
 				$target   .= $separator . 'redirect_to=' . rawurlencode( $current_url );
 			}
 
@@ -652,17 +661,55 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 		}
 
 		/**
+		 * Whether the user signed in with Microsoft and - when the administrator configured a session duration -
+		 * that session has not expired. Required before a (delegated) access token is requested on the user's behalf.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   int $wp_usr_id  ID of the WordPress user.
+		 *
+		 * @return  bool|\WP_Error  True when the user has a valid Microsoft session, otherwise a WP_Error (status 401).
+		 */
+		public static function has_valid_microsoft_session( $wp_usr_id ) {
+			$wp_usr_id      = intval( $wp_usr_id );
+			$wpo_auth_value = $wp_usr_id > 0 ? get_user_meta( $wp_usr_id, self::USR_META_WPO365_AUTH, true ) : '';
+
+			if ( empty( $wpo_auth_value ) ) {
+				return new \WP_Error( 'UnauthorizedException', 'Please sign in with Microsoft first before using this API.', array( 'status' => 401 ) );
+			}
+
+			if ( Options_Service::get_global_numeric_var( 'session_duration' ) > 0 ) {
+				$wpo_auth = json_decode( $wpo_auth_value );
+
+				if ( ! isset( $wpo_auth->expiry ) || $wpo_auth->expiry < time() ) {
+					return new \WP_Error( 'UnauthorizedException', 'Your session is expired. Please sign in with Microsoft again before using this API.', array( 'status' => 401 ) );
+				}
+			}
+
+			return true;
+		}
+
+		/**
 		 * Destroys any session and authenication artefacts and hooked up with wpo365_logout and should
 		 * therefore never be called directly to avoid endless loops etc.
 		 *
 		 * @since   1.0
+		 * @since   46.0    Also removes the user's Microsoft tokens (see Access_Token_Service::delete_user_tokens()), ends all
+		 *                  of the user's WordPress sessions (on every device), and
+		 *                  accepts the ID of the user who signed out, which wp_logout passes since WordPress 5.5.
+		 *
+		 * @param   int $wp_usr_id  ID of the user who signed out (optional).
 		 *
 		 * @return  void
 		 */
-		public static function destroy_session() {
+		public static function destroy_session( $wp_usr_id = 0 ) {
 			Log_Service::write_log( 'DEBUG', '##### -> ' . __METHOD__ );
 
-			$wp_usr_id = get_current_user_id();
+			$wp_usr_id = intval( $wp_usr_id );
+
+			if ( empty( $wp_usr_id ) ) {
+				$wp_usr_id = get_current_user_id();
+			}
 
 			if ( empty( $wp_usr_id ) ) {
 				$request_service = Request_Service::get_instance();
@@ -681,8 +728,28 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 
 			if ( ! empty( $wp_usr_id ) ) {
 				delete_user_meta( $wp_usr_id, self::USR_META_WPO365_AUTH );
-				delete_user_meta( $wp_usr_id, Access_Token_Service::USR_META_WPO365_AUTH_CODE );
+				Access_Token_Service::delete_user_tokens( $wp_usr_id );
+
+				// @since 46.0 The WPO365 session and the tokens belong to the user, so the user is signed out on every device.
+				\WP_Session_Tokens::get_instance( $wp_usr_id )->destroy_all();
 			}
+		}
+
+		/**
+		 * Marks a WordPress session as created by a WPO365 sign-in (see is_wpo365_session()). Only hooked on
+		 * attach_session_information while WPO365 signs a user in.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   array $session  The information attached to the new session.
+		 *
+		 * @return  array
+		 */
+		public static function mark_session( $session ) {
+			$session           = is_array( $session ) ? $session : array();
+			$session['wpo365'] = true;
+
+			return $session;
 		}
 
 		/**
@@ -690,12 +757,15 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 		 * login page isn't the current page).
 		 *
 		 * @since   1.0
+		 * @since   46.0    With $end_wpo365_session false, only the current WordPress session ends: the user's WPO365
+		 *                  session, tokens and other sessions stay (see destroy_session()).
 		 *
 		 * @param   string $login_error_code   Error code that is added to the logout url as query string parameter.
 		 * @param   bool   $login_error        Whether an error occurred during login (if not, then most likely during user creation).
+		 * @param   bool   $end_wpo365_session Whether to end the user's WPO365 session, i.e. sign the user out on every device.
 		 * @return  void
 		 */
-		public static function goodbye( $login_error_code, $login_error = true ) {
+		public static function goodbye( $login_error_code, $login_error = true, $end_wpo365_session = true ) {
 			Log_Service::write_log( 'DEBUG', '##### -> ' . __METHOD__ );
 
 			list( $redirect_to, $login_errors_added ) = self::get_loggedout_redirect_to( $login_error_code );
@@ -704,7 +774,9 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 				Log_Service::write_log( 'ERROR', __METHOD__ . ' -> $_SERVER[PHP_SELF] is empty. Please review your server configuration.' );
 			}
 
-			do_action( 'destroy_wpo365_session' );
+			if ( $end_wpo365_session ) {
+				do_action( 'destroy_wpo365_session' );
+			}
 
 			if ( $login_error ) {
 				do_action( 'wpo365/user/loggedin/fail', $login_error_code );
@@ -811,8 +883,10 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 		 * Helper hooked up to the wp_authenticate trigger to check if the user has been deactivated or not.
 		 *
 		 * @since   10.1
+		 * @since   46.0    Also finds the user by email address, and answers Wordfence's credentials check instead
+		 *                  (see defer_to_login_form_post()).
 		 *
-		 * @param   string $login The user's login name.
+		 * @param   string $login The user's login name or email address.
 		 * @param   bool   $kill_session Whether or not to exit.
 		 *
 		 * @return  void
@@ -822,8 +896,15 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 
 			$wp_usr = \get_user_by( 'login', $login );
 
+			// WordPress also accepts the email address as login.
+			if ( empty( $wp_usr ) && is_email( $login ) ) {
+				$wp_usr = \get_user_by( 'email', $login );
+			}
+
 			if ( ! empty( $wp_usr ) && \get_user_meta( $wp_usr->ID, 'wpo365_active', true ) === 'deactivated' ) {
-				Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> Account ' . $wp_usr->login . ' is deactivated' );
+				Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> Account ' . $wp_usr->user_login . ' is deactivated' );
+
+				self::defer_to_login_form_post();
 
 				if ( $kill_session ) {
 					self::goodbye( Error_Service::DEACTIVATED );
@@ -835,6 +916,22 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 				list( $redirect_to ) = self::get_loggedout_redirect_to( Error_Service::DEACTIVATED );
 
 				Url_Helpers::force_redirect( $redirect_to );
+			}
+		}
+
+		/**
+		 * Call right before a wp_authenticate handler redirects. Wordfence Login Security checks a login form's
+		 * credentials with an AJAX request that runs wp_authenticate, and shows an error for a redirect. The answer
+		 * {"login":1} makes Wordfence submit the form, whose POST then redirects. It signs nobody in.
+		 *
+		 * @since 46.0
+		 *
+		 * @return void Doesn't return during Wordfence's check.
+		 */
+		public static function defer_to_login_form_post() {
+			if ( doing_action( 'wp_ajax_nopriv_wordfence_ls_authenticate' ) || doing_action( 'wp_ajax_wordfence_ls_authenticate' ) ) {
+				Log_Service::write_log( 'DEBUG', __METHOD__ . ' -> Wordfence will submit the login form, which then redirects' );
+				wp_send_json( array( 'login' => 1 ) );
 			}
 		}
 
@@ -1273,6 +1370,56 @@ if ( ! class_exists( '\Wpo\Services\Authentication_Service' ) ) {
 			}
 
 			return false;
+		}
+
+		/**
+		 * Whether the current WordPress session was created by a WPO365 sign-in (see mark_session()). A session created by
+		 * a sign-in with a WordPress password, or before 46.0, is not.
+		 *
+		 * @since   46.0
+		 *
+		 * @param   int $wp_usr_id  ID of the current user.
+		 *
+		 * @return  bool
+		 */
+		private static function is_wpo365_session( $wp_usr_id ) {
+			$token = wp_get_session_token();
+
+			if ( empty( $wp_usr_id ) || empty( $token ) ) {
+				return false;
+			}
+
+			$session = \WP_Session_Tokens::get_instance( $wp_usr_id )->get( $token );
+
+			return is_array( $session ) && ! empty( $session['wpo365'] );
+		}
+
+		/**
+		 * Signs the current user out - on every device, see destroy_session() - and sends them to Microsoft to sign in
+		 * again. Does not return.
+		 *
+		 * @since   46.0    Moved out of authenticate_request().
+		 *
+		 * @param   int $wp_usr_id  ID of the current user.
+		 *
+		 * @return  void
+		 */
+		private static function sign_out_and_redirect( $wp_usr_id ) {
+			$upn        = User_Service::try_get_user_principal_name( $wp_usr_id );
+			$login_hint = ! empty( $upn ) ? $upn : null;
+
+			do_action( 'destroy_wpo365_session' );
+
+			// Don't call wp_logout because it may be extended
+			wp_destroy_current_session();
+			wp_clear_auth_cookie();
+			wp_set_current_user( 0 );
+
+			unset( $_COOKIE[ AUTH_COOKIE ] );
+			unset( $_COOKIE[ SECURE_AUTH_COOKIE ] );
+			unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
+
+			self::redirect_to_sso_start( $login_hint, true );
 		}
 	}
 }

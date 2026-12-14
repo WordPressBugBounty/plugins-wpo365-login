@@ -204,8 +204,10 @@ if ( ! class_exists( '\Wpo\Core\Permissions_Helpers' ) ) {
 		 * Authentication handler for the 'authenticate' hook that will exit
 		 * if the username is not in the list of WPO_ADMINS.
 		 *
+		 * @since 46.0  Also accepts the email address of a user in WPO_ADMINS.
+		 *
 		 * @param WP_User $user
-		 * @param string  $username
+		 * @param string  $username The user name or email address as entered.
 		 * @param string  $password
 		 *
 		 * @return WP_User
@@ -222,11 +224,17 @@ if ( ! class_exists( '\Wpo\Core\Permissions_Helpers' ) ) {
 				return $user;
 			}
 
-			$admins   = array_flip( $admins );
-			$admins   = array_change_key_case( $admins );
-			$username = strtolower( $username );
+			$admins = array_flip( $admins );
+			$admins = array_change_key_case( $admins );
+			$login  = strtolower( $username );
 
-			if ( ! array_key_exists( $username, $admins ) ) {
+			// Accept a listed user's email address, as WordPress does, unless a user has it as user name.
+			if ( ! array_key_exists( $login, $admins ) && is_email( $username ) && ! username_exists( $username ) ) {
+				$wp_usr = get_user_by( 'email', $username );
+				$login  = $wp_usr instanceof \WP_User ? strtolower( $wp_usr->user_login ) : $login;
+			}
+
+			if ( ! array_key_exists( $login, $admins ) ) {
 				exit( 'Invalid username, email address or incorrect password.' );
 			}
 

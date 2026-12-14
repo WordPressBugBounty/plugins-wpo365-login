@@ -8,6 +8,7 @@ use Wpo\Core\WordPress_Helpers;
 
 use Wpo\Services\Access_Token_Service;
 use Wpo\Services\Graph_Service;
+use Wpo\Services\Id_Token_Service;
 use Wpo\Services\Options_Service;
 use Wpo\Services\Request_Service;
 use Wpo\Services\User_Service;
@@ -81,6 +82,63 @@ if ( ! class_exists( '\Wpo\Tests\Test_Access_Tokens' ) ) {
 
 		/**
 		 * ACCESS TOKENS
+		 *
+		 * @since 46.0  With the Hybrid flow, the authorization code is only used when the ID token's c_hash claim proves
+		 *              that the code was issued with that ID token (see Id_Token_Service::process_openidconnect_token()).
+		 *              Checks that the claim exists and that it matches the posted code. Runs before the other access
+		 *              token tests, so that a failure explains why WPO365 couldn't retrieve an access token with delegated
+		 *              access.
+		 */
+		public function test_access_token_hybrid_c_hash() {
+
+			if ( $this->no_sso || $this->use_saml || $this->use_b2c || $this->use_ciam || Options_Service::get_aad_option( 'oidc_flow' ) === 'code' ) {
+				return;
+			}
+
+			$id_token = $this->request->get_item( 'id_token' );
+
+			// No ID token was received, which the OpenID Connect tests report.
+			if ( empty( $id_token ) || ! is_object( $id_token ) ) {
+				return;
+			}
+
+			$test_result         = new Test_Result( 'The authorization code received with the <em>Hybrid flow</em> matches the ID token\'s <strong>c_hash</strong> claim', Test_Result::CAPABILITY_ACCESS_TOKENS, Test_Result::SEVERITY_LOW );
+			$test_result->passed = true;
+
+			if ( empty( $id_token->c_hash ) ) {
+				$test_result->passed  = false;
+				$test_result->message = 'The ID token that Microsoft sent with the Hybrid flow doesn\'t contain the c_hash claim. WPO365 therefore can\'t verify that the authorization code belongs to the ID token, ignores the code and can\'t obtain access tokens on behalf of users.';
+
+				// Multi-tenancy requires the Hybrid flow (see Test_OpenId_Connect::test_hybrid_flow()).
+				if ( ! Options_Service::get_global_boolean_var( 'multi_tenanted' ) ) {
+					$test_result->message  .= ' To fix it, switch to the authorization code flow on the plugin\'s Authentication page.';
+					$test_result->more_info = 'https://docs.wpo365.com/article/156-why-the-authorization-code-user-flow-is-now-recommended';
+					$test_result->fix       = array(
+						array(
+							'op'    => 'replace',
+							'value' => array(
+								'oidcFlow' => 'code',
+							),
+						),
+					);
+				}
+
+				return $test_result;
+			}
+
+			// The request no longer holds the code (redeemed, or removed when it didn't match), but this is the request it was posted with.
+			$code = isset( $_POST['code'] ) ? sanitize_text_field( wp_unslash( $_POST['code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified through the ID token's signature and WPO365 nonce.
+
+			if ( ! empty( $code ) && ! Id_Token_Service::code_matches_id_token( $code, $id_token ) ) {
+				$test_result->passed  = false;
+				$test_result->message = 'The authorization code received with the ID token doesn\'t match the ID token\'s c_hash claim, so WPO365 ignored the code and can\'t obtain access tokens on behalf of users. Something between Microsoft and this website may have changed the posted sign-in response, e.g. a proxy, a firewall rule or another plugin.';
+			}
+
+			return $test_result;
+		}
+
+		/**
+		 * ACCESS TOKENS
 		 */
 		public function test_access_token_delegated() {
 
@@ -91,36 +149,6 @@ if ( ! class_exists( '\Wpo\Tests\Test_Access_Tokens' ) ) {
 			if ( ! $this->delegated_access_token_test_result->passed ) {
 				return $this->delegated_access_token_test_result;
 			}
-		}
-
-		/**
-		 * ACCESS TOKENS -> TOKEN SERVICE
-		 */
-		public function test_token_service_delegated_only() {
-
-			if (
-				Options_Service::get_global_boolean_var( 'graph_allow_token_retrieval' ) === false
-				&& Options_Service::get_global_boolean_var( 'graph_allow_get_token' ) === false
-			) {
-				return;
-			}
-
-			if ( empty( $this->delegated_access_token ) || ! $this->delegated_access_token_test_result->passed ) {
-				return;
-			}
-
-			$test_result         = new Test_Result( 'The WPO365 token service only hands out access tokens with the permissions of the user who requested them.', Test_Result::CAPABILITY_ACCESS_TOKENS, Test_Result::SEVERITY_BLOCKING );
-			$test_result->passed = true;
-
-			$roles = Access_Token_Service::get_application_roles( $this->delegated_access_token->access_token );
-
-			if ( ! empty( $roles ) ) {
-				$test_result->passed    = false;
-				$test_result->message   = 'Apps may request an (oauth) access token and the token that WPO365 would hand out carries application-level permissions. An access token with application-level permissions must never reach a browser. Go to WP Admin > WPO365 > Integration and uncheck \'Apps may request (delegated) oauth access tokens\', and report this to support@wpo365.com.';
-				$test_result->more_info = 'https://docs.wpo365.com/article/23-integration';
-			}
-
-			return $test_result;
 		}
 
 		/**

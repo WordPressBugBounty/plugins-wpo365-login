@@ -126,6 +126,7 @@ if ( ! class_exists( '\Wpo\Core\Script_Helpers' ) ) {
 				'ldCourses'            => wp_json_encode( $learndash_courses ),
 				'ldGroups'             => wp_json_encode( $learndash_groups ),
 				'licNotices'           => wp_json_encode( $lic_notices ),
+				'mailLogUrl'           => \Wpo\Pages\Mail_Log_Page::get_page_url(),
 				'pluginsUrl'           => plugins_url(),
 				'nonce'                => wp_create_nonce( 'wpo365_fx_nonce' ),
 				'restNonce'            => wp_create_nonce( 'wp_rest' ),
@@ -135,6 +136,8 @@ if ( ! class_exists( '\Wpo\Core\Script_Helpers' ) ) {
 				// URLs (redirect URIs, REST API calls, the sync-run endpoint) that must match
 				// the site's real, language-neutral address.
 				'siteUrl'              => untrailingslashit( get_option( 'home' ) ),
+				// The self-test starts a sign-in there; ?wpo_sso_start=1 with plain permalinks.
+				'ssoStartUrl'          => Url_Helpers::get_sso_start_url(),
 				'wpConfigAad'          => ! empty( Wp_Config_Service::get_single_idp() ),
 				'wpConfigMultiple'     => ! empty( Wp_Config_Service::get_multiple_idps() ),
 				'wpConfigOverrides'    => ! empty( Wp_Config_Service::get_options_overrides() ),

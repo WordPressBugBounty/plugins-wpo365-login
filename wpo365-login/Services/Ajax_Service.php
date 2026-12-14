@@ -10,6 +10,7 @@ use Wpo\Insights\Event_Service;
 use Wpo\Mail\Mail_Authorization_Helpers;
 use Wpo\Mail\Mailer;
 use Wpo\Services\Access_Token_Service;
+use Wpo\Services\Authentication_Service;
 use Wpo\Services\Log_Service;
 use Wpo\Services\Options_Service;
 use Wpo\Services\Saml2_Service;
@@ -40,10 +41,33 @@ if ( ! class_exists( '\Wpo\Services\Ajax_Service' ) ) {
 
 			self::verify_posted_data( array( 'action', 'scope' ) ); // -> wp_die
 
-			$access_token = Access_Token_Service::get_access_token( esc_url_raw( $_POST['scope'] ) ); // phpcs:ignore
+			$scope = esc_url_raw( $_POST['scope'] ); // phpcs:ignore
+
+			/**
+			 * @since 46.0  A token is only handed out on behalf of a user who signed in with Microsoft, and it is
+			 *              always the user's own: never the website's token with application-level permissions.
+			 */
+
+			$microsoft_session = Authentication_Service::has_valid_microsoft_session( $current_user->ID );
+
+			if ( is_wp_error( $microsoft_session ) ) {
+				self::ajax_response( 'NOK', $microsoft_session->get_error_code(), $microsoft_session->get_error_message(), null );
+			}
+
+			if ( Access_Token_Service::is_power_bi_app_only_scope( $scope ) ) {
+				Log_Service::write_log( 'WARN', sprintf( '%s -> Refused to request an access token with application-level permissions for scope %s on behalf of user %d.', __METHOD__, $scope, $current_user->ID ) );
+				self::ajax_response( 'NOK', '', 'An access token for Microsoft 365 could not be obtained.', null );
+			}
+
+			$access_token = Access_Token_Service::get_access_token( $scope );
 
 			if ( is_wp_error( $access_token ) ) {
 				self::ajax_response( 'NOK', $access_token->get_error_code(), $access_token->get_error_message(), null );
+			}
+
+			if ( Access_Token_Service::is_app_only_token( $access_token->access_token ) ) {
+				Log_Service::write_log( 'ERROR', sprintf( '%s -> Refused to return an access token with application-level permissions for scope %s to user %d.', __METHOD__, $scope, $current_user->ID ) );
+				self::ajax_response( 'NOK', '', 'An access token for Microsoft 365 could not be obtained.', null );
 			}
 
 			$result              = new \stdClass();
@@ -526,6 +550,12 @@ if ( ! class_exists( '\Wpo\Services\Ajax_Service' ) ) {
 		 * @return void
 		 */
 		public static function cors_proxy() {
+
+			// @since 46.0 Only together with the legacy token service, which provides the bearer this route forwards.
+			if ( Options_Service::get_global_boolean_var( 'enable_token_service' ) === false ) {
+				wp_die();
+			}
+
 			// Verify AJAX request
 			$current_user = self::verify_ajax_request( 'to proxy a request' );
 

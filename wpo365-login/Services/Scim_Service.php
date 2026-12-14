@@ -3,6 +3,7 @@
 namespace Wpo\Services;
 
 use Wpo\Core\Permissions_Helpers;
+use Wpo\Core\Url_Helpers;
 use Wpo\Core\User;
 use Wpo\Core\Version;
 use Wpo\Core\WordPress_Helpers;
@@ -991,21 +992,20 @@ if ( ! class_exists( '\Wpo\Services\Scim_Service' ) ) {
 		 */
 		public static function check_permissions() {
 
-			$headers = \getallheaders();
+			$token = Url_Helpers::get_bearer_token();
 
-			if ( ! isset( $headers['Authorization'] ) ) {
-				Log_Service::write_log( 'ERROR', __METHOD__ . ' -> No "Authorization" header was found for the incoming SCIM request. Please consult with your hosting provider whether they remove the "Authorization" header by default for security reasons.' );
+			if ( empty( $token ) ) {
+				Log_Service::write_log( 'ERROR', __METHOD__ . ' -> No "Authorization: Bearer" header was found for the incoming SCIM request. Please consult with your hosting provider whether they remove the "Authorization" header by default for security reasons.' );
 				return false;
 			}
 
-			$token        = \str_replace( 'Bearer ', '', $headers['Authorization'] );
 			$secret_token = Options_Service::get_global_string_var( 'scim_secret_token' );
 
 			if ( ! empty( $secret_token ) ) {
-				return $secret_token === $token;
+				return hash_equals( (string) $secret_token, $token );
 			}
 
-			return defined( 'WPO_SCIM_TOKEN' ) && constant( 'WPO_SCIM_TOKEN' ) === $token;
+			return defined( 'WPO_SCIM_TOKEN' ) && hash_equals( (string) constant( 'WPO_SCIM_TOKEN' ), $token );
 		}
 
 		/**

@@ -372,25 +372,7 @@ if ( ! class_exists( '\Wpo\Graph\Controller' ) ) {
 			$graph_permission_level = self::get_graph_permission_level( sanitize_text_field( urldecode( $body['scope'] ) ) );
 
 			if ( $graph_permission_level === 'signedInWithMicrosoft' ) {
-
-				$wpo_auth_value = get_user_meta( $wp_usr_id, Authentication_Service::USR_META_WPO365_AUTH, true );
-
-				// To get a delegated oauth token the user must have signed in with Microsoft
-				if ( $wp_usr_id === 0 || empty( $wpo_auth_value ) ) {
-					return new \WP_Error( 'UnauthorizedException', 'Please sign in with Microsoft first before using this API.', array( 'status' => 401 ) );
-				}
-
-				// If administrator configured a session duration then check if wpo_auth is expired
-				if ( Options_Service::get_global_numeric_var( 'session_duration' ) > 0 ) {
-					$wpo_auth = json_decode( $wpo_auth_value );
-
-					if ( ! isset( $wpo_auth->expiry ) || $wpo_auth->expiry < time() ) {
-						return new \WP_Error( 'UnauthorizedException', 'Your session is expired. Please sign in with Microsoft again before using this API.', array( 'status' => 401 ) );
-					}
-				}
-
-				// User signed in with Microsoft
-				return true;
+				return Authentication_Service::has_valid_microsoft_session( $wp_usr_id );
 			} elseif ( $graph_permission_level === 'signedIn' ) {
 
 				// User is not logged in
@@ -461,23 +443,8 @@ if ( ! class_exists( '\Wpo\Graph\Controller' ) ) {
 				return new \WP_Error( 'ForbiddenException', 'This type of request is not allowed [token request]. Go to WP Admin > WPO365 > Integration and allow \'Apps may request (delegated) oauth access tokens\'.', array( 'status' => 403 ) );
 			}
 
-			$wpo_auth_value = get_user_meta( $wp_usr_id, Authentication_Service::USR_META_WPO365_AUTH, true );
-
-			// To get a delegated oauth token the user must have signed in with Microsoft
-			if ( $wp_usr_id === 0 || empty( $wpo_auth_value ) ) {
-				return new \WP_Error( 'UnauthorizedException', 'Please sign in with Microsoft first before using this API.', array( 'status' => 401 ) );
-			}
-
-			// If administrator configured a session duration then check if wpo_auth is expired
-			if ( Options_Service::get_global_numeric_var( 'session_duration' ) > 0 ) {
-				$wpo_auth = json_decode( $wpo_auth_value );
-
-				if ( ! isset( $wpo_auth->expiry ) || $wpo_auth->expiry < time() ) {
-					return new \WP_Error( 'UnauthorizedException', 'Your session is expired. Please sign in with Microsoft again before using this API.', array( 'status' => 401 ) );
-				}
-			}
-
-			return true;
+			// To get a delegated oauth token the user must have signed in with Microsoft.
+			return Authentication_Service::has_valid_microsoft_session( $wp_usr_id );
 		}
 
 		/**

@@ -150,10 +150,68 @@ if ( ! class_exists( '\Wpo\Core\Url_Helpers' ) ) {
 				return false;
 			}
 
-			$headers          = getallheaders();
-			$headers_to_lower = array_change_key_case( $headers, CASE_LOWER );
+			$authorization = self::get_request_header( 'authorization' );
 
-			return ( isset( $headers_to_lower['authorization'] ) && WordPress_Helpers::stripos( $headers_to_lower['authorization'], 'basic' ) === 0 );
+			return ( ! empty( $authorization ) && WordPress_Helpers::stripos( $authorization, 'basic' ) === 0 );
+		}
+
+		/**
+		 * Returns a request header, whatever the case of its name (HTTP/2 sends names in lower case).
+		 *
+		 * Reads getallheaders() first, because under mod_php $_SERVER may lack the Authorization header.
+		 *
+		 * @since 46.0
+		 *
+		 * @param string $name Header name e.g. Authorization.
+		 *
+		 * @return string|null The header's value or null if not found.
+		 */
+		public static function get_request_header( $name ) {
+			$name = strtolower( $name );
+
+			if ( function_exists( 'getallheaders' ) ) {
+				$headers = getallheaders();
+
+				if ( is_array( $headers ) ) {
+					$headers = array_change_key_case( $headers, CASE_LOWER );
+
+					if ( ! empty( $headers[ $name ] ) ) {
+						return $headers[ $name ];
+					}
+				}
+			}
+
+			$keys = array( 'HTTP_' . strtoupper( str_replace( '-', '_', $name ) ) );
+
+			if ( $name === 'authorization' ) {
+				$keys[] = 'REDIRECT_HTTP_AUTHORIZATION';
+			}
+
+			foreach ( $keys as $key ) {
+
+				if ( ! empty( $_SERVER[ $key ] ) ) {
+					return wp_unslash( $_SERVER[ $key ] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Credentials are compared verbatim; sanitizing would alter them.
+				}
+			}
+
+			return null;
+		}
+
+		/**
+		 * Returns the token of an "Authorization: Bearer <token>" request header.
+		 *
+		 * @since 46.0
+		 *
+		 * @return string|null The token or null if not found.
+		 */
+		public static function get_bearer_token() {
+			$authorization = self::get_request_header( 'authorization' );
+
+			if ( empty( $authorization ) || ! preg_match( '/^Bearer\s+(.+)$/i', WordPress_Helpers::trim( $authorization ), $matches ) ) {
+				return null;
+			}
+
+			return WordPress_Helpers::trim( $matches[1] );
 		}
 
 		/**
@@ -891,6 +949,27 @@ if ( ! class_exists( '\Wpo\Core\Url_Helpers' ) ) {
 			}
 
 			return isset( $args['wpo_sso_start'] ) && $args['wpo_sso_start'] === '1';
+		}
+
+		/**
+		 * Returns the URL of the endpoint that starts a sign-in with Microsoft: /wpo/sso/start with pretty permalinks,
+		 * ?wpo_sso_start=1 otherwise. Plain permalinks don't write WordPress's rewrite rules, so a web server that doesn't
+		 * route unknown paths to WordPress (e.g. Apache) would never pass /wpo/sso/start to it. The same applies to
+		 * PATHINFO permalinks (/index.php/...), e.g. on IIS without URL Rewrite.
+		 *
+		 * @since 46.0
+		 *
+		 * @return string
+		 */
+		public static function get_sso_start_url() {
+			$permalink_structure = strval( get_option( 'permalink_structure' ) );
+
+			// Like WP_Rewrite::using_index_permalinks(), which isn't available before plugins_loaded has finished.
+			$rewrites_paths = ! empty( $permalink_structure ) && preg_match( '#^/*index\.php#', $permalink_structure ) !== 1;
+
+			return $rewrites_paths
+				? home_url( '/wpo/sso/start' )
+				: add_query_arg( 'wpo_sso_start', '1', home_url( '/' ) );
 		}
 
 		/**

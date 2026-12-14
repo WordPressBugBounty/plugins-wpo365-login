@@ -532,6 +532,34 @@ if ( ! class_exists( '\Wpo\Core\Compatibility_Helpers' ) ) {
 		}
 
 		/**
+		 * Advises the administrator - whilst an administrator is viewing a WP Admin page - to route users with the IdPs'
+		 * "domains" instead of "Intercept manual login attempts" when multiple IdPs have been configured. Interception
+		 * doesn't send an IdP ID, so the user always signs in with the default IdP.
+		 *
+		 * @since   46.0
+		 *
+		 * @return  void
+		 */
+		public static function check_intercept_with_multiple_idps() {
+
+			// Interception itself (Login_Service) ships with the premium extensions only.
+			if (
+				! Options_Service::get_global_boolean_var( 'intercept_wp_login' )
+				|| ! class_exists( '\Wpo\Services\Login_Service' )
+				|| empty( Wp_Config_Service::get_multiple_idps() )
+			) {
+				return;
+			}
+
+			self::compat_warning(
+				sprintf(
+					'%s -> <strong>Intercept manual login attempts</strong> is turned on, on the plugin\'s <a href="#loginLogout">Login / Logout</a> configuration page, while multiple IdPs have been configured in wp-config.php. Intercepted users therefore always sign in with the default IdP. Instead, list each User Principal Name domain (for example contoso.com in user@contoso.com) under "domains" of its IdP in wp-config.php, and turn this option off.',
+					__METHOD__
+				)
+			);
+		}
+
+		/**
 		 * Advises the administrator - when a user signs in inside Microsoft Teams (silent authentication) - if a failed
 		 * sign-in would end on wp-login.php, which WordPress does not allow to be shown inside Teams. Only called then,
 		 * because only then is it certain that WPO365 is used for silent authentication inside Teams.

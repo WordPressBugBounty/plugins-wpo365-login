@@ -99,12 +99,10 @@ if ( ! class_exists( '\Wpo\Mail\Mail_Authorization_Helpers' ) ) {
 			$request_service = Request_Service::get_instance();
 			$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
 
-			$state              = $request->get_item( 'state' );
-			$id_token           = $request->get_item( 'id_token' );
-			$authorization_code = $request->get_item( 'code' );
-			$access_tokens      = $request->get_item( 'access_tokens' );
-			$refresh_token      = $request->get_item( 'refresh_token' );
-			$pkce_code_verifier = $request->get_item( 'pkce_code_verifier' );
+			$state         = $request->get_item( 'state' );
+			$id_token      = $request->get_item( 'id_token' );
+			$access_tokens = $request->get_item( 'access_tokens' );
+			$refresh_token = $request->get_item( 'refresh_token' );
 
 			/**
 			 * Check to see if all tokens have been retrieved successfully.
@@ -187,10 +185,6 @@ if ( ! class_exists( '\Wpo\Mail\Mail_Authorization_Helpers' ) ) {
 				$request->remove_item( 'id_token' );
 			}
 
-			if ( ! empty( $authorization_code ) ) {
-				$request->remove_item( 'authorization_code' );
-			}
-
 			if ( ! empty( $access_tokens ) && count( $access_tokens ) === 1 ) {
 				$mail_auth->access_token = $access_tokens[0];
 				$request->remove_item( 'access_tokens' );
@@ -199,11 +193,6 @@ if ( ! class_exists( '\Wpo\Mail\Mail_Authorization_Helpers' ) ) {
 			if ( ! empty( $refresh_token ) ) {
 				$mail_auth->refresh_token = $refresh_token;
 				$request->remove_item( 'refresh_token' );
-			}
-
-			if ( Options_Service::get_global_boolean_var( 'use_pkce' ) && class_exists( '\Wpo\Services\Pkce_Service' ) && ! empty( $pkce_code_verifier ) ) {
-				$mail_auth->pkce_code_verifier = $pkce_code_verifier;
-				$request->remove_item( 'pkce_code_verifier' );
 			}
 
 			if ( Options_Service::mu_use_subsite_options() && ! Wpmu_Helpers::mu_is_network_admin() ) {
@@ -602,20 +591,7 @@ if ( ! class_exists( '\Wpo\Mail\Mail_Authorization_Helpers' ) ) {
 				'refresh_token' => $mail_auth->refresh_token->refresh_token,
 			);
 
-			if ( Options_Service::get_global_boolean_var( 'use_pkce' ) && class_exists( '\Wpo\Services\Pkce_Service' ) ) {
-
-				if ( ! empty( $mail_auth->pkce_code_verifier ) ) {
-					$params['code_verifier'] = $mail_auth->pkce_code_verifier;
-				} else {
-					return new \WP_Error(
-						'PkceException',
-						sprintf(
-							'%s -> The administrator has enabled the use of the Proof Key for Code Exchange (PKCE) but the WPO365 could not find the PKCE code verifier. Therefore it cannot refresh the access token for sending WordPress emails using Microsoft Graph.',
-							__METHOD__
-						)
-					);
-				}
-			}
+			// @since 46.0 No PKCE code verifier: it belongs to redeeming the code it was created for, never to a refresh.
 
 			$directory_id = Options_Service::get_mail_option( 'mail_tenant_id' );
 
@@ -652,7 +628,7 @@ if ( ! class_exists( '\Wpo\Mail\Mail_Authorization_Helpers' ) ) {
 
 			if ( is_wp_error( $response ) ) {
 				$error_message = sprintf(
-					'%s -> Error occured whilst getting an access token for sending WordPress emails using Microsoft Graph: %s',
+					'%s -> Error occurred whilst getting an access token for sending WordPress emails using Microsoft Graph: %s',
 					__METHOD__,
 					$response->get_error_message()
 				);
@@ -671,7 +647,7 @@ if ( ! class_exists( '\Wpo\Mail\Mail_Authorization_Helpers' ) ) {
 
 			if ( is_wp_error( $access_token ) ) {
 				$error_message = sprintf(
-					'%s -> Error occured whilst getting an access token for sending WordPress emails using Microsoft Graph: %s',
+					'%s -> Error occurred whilst getting an access token for sending WordPress emails using Microsoft Graph: %s',
 					__METHOD__,
 					$access_token->get_error_message()
 				);

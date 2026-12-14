@@ -666,6 +666,7 @@ if ( ! class_exists( '\Wpo\Services\Options_Service' ) ) {
 			$options['saml_sp_sls_binding']            = 'See wp-config.php';
 			$options['saml_sp_sls_url']                = 'See wp-config.php';
 			$options['saml_x509_cert']                 = 'See wp-config.php';
+			$options['teams_app_id_uri']               = 'See wp-config.php';
 			$options['tenant_id']                      = '00000000-0000-0000-0000-000000000000';
 			$options['tld']                            = 'See wp-config.php';
 			$options['wp_rest_aad_application_id_uri'] = 'See wp-config.php';

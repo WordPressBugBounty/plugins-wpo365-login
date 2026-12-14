@@ -556,6 +556,7 @@ if ( ! class_exists( '\Wpo\Services\Wp_Config_Service' ) ) {
 					'saml_sp_sls_binding',
 					'saml_sp_sls_url',
 					'saml_x509_cert',
+					'teams_app_id_uri',
 					'tenant_id',
 					'tld',
 					'wp_rest_aad_application_id',
@@ -593,6 +594,9 @@ if ( ! class_exists( '\Wpo\Services\Wp_Config_Service' ) ) {
 		 * is attempting to sign in, to an IdP that is configured to handle the domain
 		 * portion of user_login as entered by the user.
 		 *
+		 * @since 46.0  Answers Wordfence's credentials check instead (see Authentication_Service::defer_to_login_form_post()),
+		 *              and matches the IdPs' domains case-insensitively.
+		 *
 		 * @param mixed $user_login
 		 * @param mixed $user_password
 		 * @return void
@@ -625,7 +629,10 @@ if ( ! class_exists( '\Wpo\Services\Wp_Config_Service' ) ) {
 			$filtered_idps = array_filter(
 				$wpo_idps,
 				function ( $idp ) use ( $user_login_domain ) {
-					return ! empty( $idp['id'] ) && ! empty( $idp['domains'] ) && in_array( $user_login_domain, $idp['domains'], true );
+					// $user_login_domain is lowercase and trimmed; the configured domains may not be.
+					return ! empty( $idp['id'] )
+						&& ! empty( $idp['domains'] )
+						&& in_array( $user_login_domain, array_map( 'strtolower', array_map( 'trim', (array) $idp['domains'] ) ), true );
 				}
 			);
 
@@ -635,6 +642,8 @@ if ( ! class_exists( '\Wpo\Services\Wp_Config_Service' ) ) {
 				Log_Service::write_log( 'WARN', sprintf( '%s -> Attempt to dynamically redirect user with user_login %s to IdP failed because no IdP has been configured for the domain', __METHOD__, $user_login ) );
 				return;
 			}
+
+			Authentication_Service::defer_to_login_form_post();
 
 			// Re-ensure AAD options with the selected IDP instead
 

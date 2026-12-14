@@ -3,6 +3,7 @@
 namespace Wpo\Services;
 
 use Wpo\Core\Compatibility_Helpers;
+use Wpo\Core\Url_Helpers;
 
 // Prevent public access to this script
 defined( 'ABSPATH' ) || die();
@@ -322,7 +323,7 @@ if ( ! class_exists( '\Wpo\Services\Nonce_Service' ) ) {
 				sprintf(
 					'%s -> Nonce not found or already used. Please make sure that you exclude the endpoint %s from being cached. Open the WPO365 <a href="#debug">Debug</a> page to view a detailed warning why nonce-verification failed.',
 					__METHOD__,
-					home_url( '/wpo/sso/start' )
+					Url_Helpers::get_sso_start_url()
 				)
 			);
 			Authentication_Service::goodbye( Error_Service::TAMPERED_WITH );

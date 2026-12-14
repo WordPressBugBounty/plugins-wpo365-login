@@ -171,12 +171,15 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service_Ciam' ) ) {
 
 			$request_service = Request_Service::get_instance();
 			$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
-			$code            = Access_Token_Service::get_authorization_code();
+			$code            = Access_Token_Service::take_authorization_code();
 
 			if ( empty( $code ) ) {
 				Log_Service::write_log( 'ERROR', sprintf( '%s -> Authorization code not found', __METHOD__ ) );
 				return;
 			}
+
+			// Lets Router_Service::route_openidconnect_code() recognize this sign-in response if it's posted again.
+			$request->set_item( 'auth_code_hash', md5( $code ) );
 
 			$application_id     = Options_Service::get_aad_option( 'application_id' );
 			$application_secret = Options_Service::get_aad_option( 'application_secret' );
@@ -209,7 +212,7 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service_Ciam' ) ) {
 			);
 
 			if ( Options_Service::get_global_boolean_var( 'use_pkce' ) && class_exists( '\Wpo\Services\Pkce_Service' ) ) {
-				$pkce_code_verifier = \Wpo\Services\Pkce_Service::get_personal_pkce_code_verifier();
+				$pkce_code_verifier = $request->get_item( 'pkce_code_verifier' );
 
 				if ( ! empty( $pkce_code_verifier ) ) {
 					$params['code_verifier'] = $pkce_code_verifier;

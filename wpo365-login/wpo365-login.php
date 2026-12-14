@@ -3,7 +3,7 @@
  *  Plugin Name: WPO365 | LOGIN
  *  Plugin URI: https://wordpress.org/plugins/wpo365-login
  *  Description: Seamless Microsoft Entra | Ext. ID | B2C | M365 Integration for WordPress. For SSO, Mail, Roles, Access, Sync, Copilot, SharePoint, PowerBI.
- *  Version: 45.5
+ *  Version: 46.0
  *  Author: marco@wpo365.com
  *  Author URI: https://www.wpo365.com
  *  License: GPL2+
@@ -38,6 +38,7 @@ if ( ! class_exists( '\Wpo\Login' ) ) {
 
 		public function __construct() {
 			$this->deactivation_hooks();
+			add_action( 'plugins_loaded', array( $this, 'unregister_msgraphmailer_autoloader' ), PHP_INT_MIN );
 			add_action( 'plugins_loaded', array( $this, 'init' ), 1 );
 			add_filter( 'cron_schedules', '\Wpo\Core\Cron_Helpers::add_cron_schedules', 10, 1 ); // phpcs:ignore
 		}
@@ -100,6 +101,32 @@ if ( ! class_exists( '\Wpo\Login' ) ) {
 					\Wpo\Services\Authentication_Service::authenticate_request();
 				} else {
 					add_action( 'init', '\Wpo\Services\Authentication_Service::authenticate_request', 1 );
+				}
+			}
+		}
+
+		/**
+		 * Makes sure this plugin uses its own copies of the classes that WPO365 | MICROSOFT 365 GRAPH MAILER also ships.
+		 * WordPress loads that plugin after this one and Composer puts its autoloader first, so its copies, possibly
+		 * outdated, would be used otherwise. From version 7.0 that plugin removes its autoloader itself.
+		 *
+		 * @since 46.0
+		 *
+		 * @return void
+		 */
+		public function unregister_msgraphmailer_autoloader() {
+
+			if ( ! \class_exists( '\Wpo\MsGraphMailer', false ) || ! \method_exists( 'Composer\Autoload\ClassLoader', 'getRegisteredLoaders' ) ) {
+				return;
+			}
+
+			$reflector  = new \ReflectionClass( '\Wpo\MsGraphMailer' );
+			$vendor_dir = wp_normalize_path( dirname( $reflector->getFileName() ) . '/vendor' );
+
+			foreach ( \Composer\Autoload\ClassLoader::getRegisteredLoaders() as $loader_dir => $loader ) {
+
+				if ( wp_normalize_path( $loader_dir ) === $vendor_dir ) {
+					$loader->unregister();
 				}
 			}
 		}

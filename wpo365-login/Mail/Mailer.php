@@ -97,7 +97,10 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 			Log_Service::write_log( 'DEBUG', '##### -> ' . __METHOD__ );
 
 			if ( Options_Service::get_global_boolean_var( 'mail_staging_mode' ) ) {
-				$log_message = 'An email was not sent because the administrator activated the Mail Staging Mode. Please use the <a href="#mailLogViewer">Mail Log Viewer</a> to view staged emails.';
+				$log_message = sprintf(
+					'An email was not sent because the administrator activated the Mail Staging Mode. Please use the <a href="%s">Mail Log</a> to view staged emails.',
+					esc_url( \Wpo\Pages\Mail_Log_Page::get_page_url() )
+				);
 				self::update_mail_log( $log_message, true, 'WARN', true );
 				return true;
 			}
@@ -219,6 +222,11 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 					$log_message = sprintf( '%s -> The administrator has configured the option to send mail as BCC but did not specify a valid default recipient [%s]', __METHOD__, $default_recipient );
 					self::update_mail_log( $log_message, false, 'ERROR', false );
 				}
+			}
+
+			if ( $retry_error_code === 0 ) {
+				self::check_dropped_recipients( array_merge( $to, $cc, $bcc ) );
+				self::check_dropped_attachments( $this->phpmailer_data->getAttachments() );
 			}
 
 			/**
@@ -345,6 +353,10 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 				}
 			}
 
+			$request_service = Request_Service::get_instance();
+			$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
+			$request->set_item( 'mail_log_from', is_array( $send_from ) ? $send_from['emailAddress']['address'] : $sender );
+
 			if ( empty( $large_attachments ) ) {
 				$scope = Options_Service::get_global_boolean_var( 'mail_send_shared' ) ? 'Mail.Send.Shared' : 'Mail.Send';
 			} else {
@@ -355,8 +367,6 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 			$message_as_json = self::email_message_encode( $this->phpmailer_data->Subject, $to, $this->phpmailer_data->Body, $cc, $bcc, $reply_to, $content_type, $save_sent, $attachments, ! empty( $large_attachments ), $send_from, $internet_message_headers );
 
 			// skip_duplicate_check is set by a test email or a resend, which clear it once wp_mail() returns, so that the 403 retry below also skips the check.
-			$request_service      = Request_Service::get_instance();
-			$request              = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
 			$skip_duplicate_check = $request->get_item( 'skip_duplicate_check' );
 
 			if ( empty( $skip_duplicate_check ) && self::is_duplicate_message( $message_as_json ) ) {
@@ -395,7 +405,7 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 			// Default error
 
 			$error_message = sprintf(
-				'Could not sent %semail using Microsoft Graph',
+				'Could not send %semail using Microsoft Graph',
 				! empty( $large_attachments ) ? 'draft-' : ''
 			);
 
@@ -672,7 +682,7 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 
 				if ( is_wp_error( $response ) ) {
 					$error_message = sprintf(
-						'%s -> Error occured whilst fetching from Microsoft Graph (%s): %s',
+						'%s -> Error occurred whilst fetching from Microsoft Graph (%s): %s',
 						__METHOD__,
 						$url,
 						$response->get_error_message()
@@ -774,7 +784,13 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 				}
 			}
 
-			if ( class_exists( '\Wpo\Mail\Mail_Db' ) ) {
+			if ( class_exists( '\Wpo\Mail\Mail_Log' ) ) {
+				\Wpo\Mail\Mail_Log::update_mail_log(
+					$success,
+					$log_message,
+					$count_attempt
+				);
+			} elseif ( class_exists( '\Wpo\Mail\Mail_Db' ) ) {
 				\Wpo\Mail\Mail_Db::update_mail_log(
 					$success,
 					$log_message,
@@ -783,10 +799,15 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 			}
 
 			if ( ! empty( $log_level ) ) {
-				$log_props_level = $log_level === 'WARN' ? 'warning' : 'error';
-				$log_props       = array( 'wpoMail' => $log_props_level );
+				$log_props = array( 'wpoMail' => $log_level === 'WARN' ? 'warning' : 'error' );
+
+				// An error that didn't stop the email.
+				if ( ! $count_attempt && ! $success ) {
+					$log_props['wpoMailNonFatal'] = 'true';
+				}
+
 				$request->set_item( 'mail_error', $log_message );
-				Log_Service::write_log( $log_level, sprintf( '%s -> %s', __METHOD__, $log_message, $log_props ) );
+				Log_Service::write_log( $log_level, sprintf( '%s -> %s', __METHOD__, $log_message ), $log_props );
 			}
 
 			// if the attempt counts then now it is time to clean up
@@ -794,8 +815,8 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 				$request->remove_item( 'mail_log_id' );
 			}
 
-			// if an email was sent successfully then remove any errors related to it.
-			if ( $count_attempt && $success ) {
+			// If an email was sent successfully then remove the errors of its failed attempts (but keep those that didn't stop it).
+			if ( $count_attempt && $success && ! empty( $mail_log_id ) ) {
 				$errors = Wpmu_Helpers::mu_get_transient( 'wpo365_errors' );
 
 				if ( is_array( $errors ) ) {
@@ -803,7 +824,10 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 					$filtered_errors    = array_filter(
 						$errors,
 						function ( $error ) use ( $mail_log_id_string ) {
-							return isset( $error['body'] ) && WordPress_Helpers::stripos( $error['body'], $mail_log_id_string ) === false;
+							return isset( $error['body'] ) && (
+								WordPress_Helpers::stripos( $error['body'], $mail_log_id_string ) === false ||
+								! empty( $error['props']['wpoMailNonFatal'] )
+							);
 						}
 					);
 
@@ -1215,6 +1239,80 @@ if ( ! class_exists( '\Wpo\Mail\Mailer' ) ) {
 			}
 
 			return implode( ',', $result );
+		}
+
+		/**
+		 * Logs the intended recipients (recorded by the mail log) that WordPress or the Mailer dropped as invalid, as
+		 * an error that doesn't stop the email.
+		 *
+		 * @param array $recipients To, Cc and Bcc as sent, in Graph format.
+		 *
+		 * @return void
+		 */
+		private static function check_dropped_recipients( $recipients ) {
+			$request_service = Request_Service::get_instance();
+			$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
+			$intended        = $request->get_item( 'mail_log_recipients' );
+			$request->remove_item( 'mail_log_recipients' );
+
+			if ( empty( $intended ) || ! is_array( $intended ) ) {
+				return;
+			}
+
+			$sent_to = array();
+
+			foreach ( $recipients as $recipient ) {
+
+				if ( isset( $recipient['emailAddress']['address'] ) && is_string( $recipient['emailAddress']['address'] ) ) {
+					$sent_to[] = strtolower( trim( $recipient['emailAddress']['address'] ) );
+				}
+			}
+
+			$dropped = array_diff( $intended, $sent_to );
+
+			if ( empty( $dropped ) ) {
+				return;
+			}
+
+			$log_message = sprintf( '%s -> Not sent to: %s [invalid email address]', __METHOD__, esc_html( implode( ', ', $dropped ) ) );
+			self::update_mail_log( $log_message, false, 'ERROR', false );
+		}
+
+		/**
+		 * Logs the attachments (recorded by the mail log) that WordPress dropped because it couldn't add them, as an
+		 * error that doesn't stop the email.
+		 *
+		 * @param array $attachments The attachments as PHPMailer holds them (index 0 is the path).
+		 *
+		 * @return void
+		 */
+		private static function check_dropped_attachments( $attachments ) {
+			$request_service = Request_Service::get_instance();
+			$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
+			$intended        = $request->get_item( 'mail_log_attachments' );
+			$request->remove_item( 'mail_log_attachments' );
+
+			if ( empty( $intended ) || ! is_array( $intended ) ) {
+				return;
+			}
+
+			$added = array();
+
+			foreach ( $attachments as $attachment ) {
+
+				if ( is_array( $attachment ) && isset( $attachment[0] ) && is_string( $attachment[0] ) ) {
+					$added[] = $attachment[0];
+				}
+			}
+
+			$dropped = array_diff( $intended, $added );
+
+			if ( empty( $dropped ) ) {
+				return;
+			}
+
+			$log_message = sprintf( '%s -> Attachment not found or not readable [%s]', __METHOD__, esc_html( implode( ', ', $dropped ) ) );
+			self::update_mail_log( $log_message, false, 'ERROR', false );
 		}
 	}
 }

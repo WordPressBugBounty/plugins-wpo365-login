@@ -251,7 +251,8 @@ if ( ! class_exists( '\Wpo\Core\Wpmu_Helpers' ) ) {
 
 					// Only redirect the user to the login page when they are not currently signing in.
 					if ( ! $is_oidc_response && ! $is_saml_response ) {
-						Authentication_Service::goodbye( Error_Service::LOGGED_OUT );
+						// @since 46.0 Only the current session ends: this is a sign-in for another site, not a sign-out.
+						Authentication_Service::goodbye( Error_Service::LOGGED_OUT, true, false );
 						exit();
 					}
 				}

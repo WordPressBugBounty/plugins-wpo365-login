@@ -7,6 +7,7 @@ use Wpo\Core\Extensions_Helpers;
 use Wpo\Core\WordPress_Helpers;
 use Wpo\Core\Script_Helpers;
 use Wpo\Graph\Apps_Db;
+use Wpo\Graph\Power_Bi_Embed_Requests;
 use Wpo\Services\Options_Service;
 use Wpo\Services\Error_Service;
 use Wpo\Services\Log_Service;
@@ -216,26 +217,15 @@ if ( ! class_exists( '\Wpo\Core\Shortcode_Helpers' ) ) {
 			// Buffer all output instead of echoing it.
 			ob_start();
 
-			$atts  = array_change_key_case( (array) $atts, CASE_LOWER );
-			$props = '[]';
+			$atts   = array_change_key_case( (array) $atts, CASE_LOWER );
+			$props  = '[]';
+			$result = array();
 
 			if (
 				isset( $atts['props'] )
 				&& strlen( trim( $atts['props'] ) ) > 0
 			) {
-				$result        = array();
-				$props         = html_entity_decode( $atts['props'] );
-				$prop_kv_pairs = explode( ';', $props );
-
-				foreach ( $prop_kv_pairs as  $prop_kv_pair ) {
-					$first_separator = WordPress_Helpers::stripos( $prop_kv_pair, ',' );
-
-					if ( $first_separator === false ) {
-						continue;
-					}
-
-					$result[ \substr( $prop_kv_pair, 0, $first_separator ) ] = \substr( $prop_kv_pair, $first_separator + 1 );
-				}
+				$result = self::parse_pintra_props( $atts['props'] );
 
 				/**
 				 * @since 39.0  Adding the user ID.
@@ -363,6 +353,19 @@ if ( ! class_exists( '\Wpo\Core\Shortcode_Helpers' ) ) {
 			$script_id = uniqid();
 			$app_id    = -1;
 
+			/**
+			 * @since 46.0  A Power BI app identifies the post it is on, which the app sends back with every request,
+			 *              and its configuration is recorded for that post. The server then only sends the Power BI
+			 *              requests that a configuration on that post produces.
+			 */
+
+			$current_post = get_post();
+
+			if ( ! empty( $current_post ) && WordPress_Helpers::stripos( $script_url, 'pbi.js' ) !== false ) {
+				$app_id = sprintf( 'post-%d', $current_post->ID );
+				Power_Bi_Embed_Requests::record( $current_post, $result );
+			}
+
 			echo( '<div>' );
 			printf( '<div id="%s"></div>', sanitize_key( $elem_id ) );
 
@@ -405,6 +408,32 @@ if ( ! class_exists( '\Wpo\Core\Shortcode_Helpers' ) ) {
 
 			$content = ob_get_clean();
 			return wp_kses( $content, WordPress_Helpers::get_allowed_html() );
+		}
+
+		/**
+		 * Parses the props attribute of a [pintra] shortcode ("key,value;key,value") into an associative array.
+		 *
+		 * @since 46.0  Moved from add_pintra_shortcode(), so that Power BI configurations can be read from a post's content.
+		 *
+		 * @param string $props  The (raw) props attribute.
+		 *
+		 * @return array
+		 */
+		public static function parse_pintra_props( $props ) {
+			$result        = array();
+			$prop_kv_pairs = explode( ';', html_entity_decode( strval( $props ) ) );
+
+			foreach ( $prop_kv_pairs as $prop_kv_pair ) {
+				$first_separator = WordPress_Helpers::stripos( $prop_kv_pair, ',' );
+
+				if ( $first_separator === false ) {
+					continue;
+				}
+
+				$result[ \substr( $prop_kv_pair, 0, $first_separator ) ] = \substr( $prop_kv_pair, $first_separator + 1 );
+			}
+
+			return $result;
 		}
 
 		/**
@@ -491,10 +520,7 @@ if ( ! class_exists( '\Wpo\Core\Shortcode_Helpers' ) ) {
 
 			wp_enqueue_script( 'wpossobutton', trailingslashit( $GLOBALS['WPO_CONFIG']['plugin_url'] ) . 'scripts/wpoSsoButton.js', array(), $GLOBALS['WPO_CONFIG']['version'], false );
 
-			$permalink_structure = get_option( 'permalink_structure' );
-			$sso_start_base_url  = empty( $permalink_structure )
-				? add_query_arg( 'wpo_sso_start', '1', home_url( '/' ) )
-				: home_url( '/wpo/sso/start' );
+			$sso_start_base_url = Url_Helpers::get_sso_start_url();
 
 			wp_add_inline_script(
 				'wpossobutton',

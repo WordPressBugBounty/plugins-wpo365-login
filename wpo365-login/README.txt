@@ -2,8 +2,8 @@
 Contributors: wpo365
 Tags: Microsoft, SSO, PowerBI, SharePoint, Email
 Requires at least: 5.0
-Tested up to: 7.1
-Stable tag: 45.5
+Tested up to: 7.2
+Stable tag: 46.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -39,6 +39,7 @@ Seamless Microsoft Entra | Ext. ID | B2C | M365 Integration for WordPress. For S
 - Send as **HTML**
 - Save to the **Sent Items** folder
 - Support for **file attachments**
+- **Track every email** sent from your WordPress website, and see which emails were not sent or were sent with errors, and why.
 - Daily refresh of Microsoft Graph access and refresh token
 - Auto-flagging and suppression of duplicate emails
 - Auto-retry when throttled (HTTP 429)
@@ -93,6 +94,7 @@ Features below can be unlocked with [premium WPO365 plugins](https://www.wpo365.
 = SINGLE SIGN-ON (SSO) =
 
 - **Hide the WordPress login page** "/wp-login.php" and replace with a fully customizable login / logged-out page. [more](https://www.wpo365.com/feature/configure-a-custom-login-page-and-hide-wp-login-php/)
+- Choose between three **login options**: SSO Only, SSO + Email / Password, SSO + Username / Password.
 
 = SYNC =
 
@@ -220,21 +222,27 @@ Please check out [our online FAQs](https://docs.wpo365.com/category/26-support) 
 
 == Screenshots ==
 1. Microsoft Entra ID based Single Sign-on (SSO).
-2. Hide WordPress Login and custom login route / page.
+2. Custom Login URL /wpo/login + Customizable login options: SSO Only, SSO + Email/password, SSO + Username/password
 3. Support for Azure AD B2C / Entra External ID.
 4. Send WordPress emails using Microsoft Graph.
-5. Co-pilot Rewrite for WordPress (block editor).
-6. Synchronize users from Entra ID to WordPress.
-7. WP role assignment and access rules for Entra ID groups.
-8. Apps to embed Microsoft 365 services in WordPress.
-9. Embed Power BI for WordPress (configuration).
-10. Embed Power BI content in WordPress.
-11. Embed SharePoint Library in WordPress.
-12. Embed Outlook / Exchange calendar in WordPress (date picker).
-13. Embed Outlook / Exchange calendar in WordPress (list view).
+5. Track emails sent with WordPress + Resend.
+6. Co-pilot Rewrite for WordPress (block editor).
+7. Synchronize users from Entra ID to WordPress.
+8. WP role assignment and access rules for Entra ID groups.
+9. Apps to embed Microsoft 365 services in WordPress.
+10. Embed Power BI for WordPress (configuration).
+11. Embed Power BI content in WordPress.
+12. Embed SharePoint Library in WordPress.
+13. Embed Outlook / Exchange calendar in WordPress (date picker).
+14. Embed Outlook / Exchange calendar in WordPress (list view).
+
 
 
 == Upgrade Notice ==
+
+= v46.0 =
+
+BREAKING CHANGE for silent sign-in inside Microsoft Teams: after updating, enter the Application ID URI of your app registration under "Teams Integration" on the plugin's Single Sign-on page. Until then, users are not signed in silently inside Teams.
 
 = v45.5 =
 
@@ -253,6 +261,36 @@ Please check the [online change log](https://www.wpo365.com/change-log/) for upg
 == Changelog ==
 
 Also available [online](https://www.wpo365.com/change-log/).
+
+= v46.0 =
+
+* BREAKING CHANGE: Silent sign-in inside Microsoft Teams now only accepts a token issued for this website's own app registration. After updating, enter the Application ID URI of your app registration under "Teams Integration" on the plugin's Single Sign-on page. Until then, users are not signed in silently inside Teams. Reported via Patchstack. [LOGIN]
+* Security: Deactivated users can no longer sign in with their email address and WordPress password. Until now, only signing in with the user name was blocked. [LOGIN]
+* Security: Hardened how WPO365 handles Power BI requests on behalf of website visitors. The legacy token service and the REST API for Microsoft Graph never hand out the website's own access token, and Power BI embed tokens are always requested exactly as configured on the website. If you embed Power BI with the deprecated [pintra] shortcode and use a page cache, purge the cache after updating. Reported via Patchstack. [LOGIN]
+* Security: Improved sign-out and session security. Signing out now clears stored Microsoft access and refresh tokens, ensuring updated API permissions take effect at the next sign-in. Signing out or session expiration also terminates all WordPress sessions across devices. [LOGIN]
+* Security: Hardened the handling of the authorization code: it's used only once and never stored. With the Hybrid flow, it's only accepted when it belongs to the ID token, and it's redeemed right away when a client secret has been configured. [LOGIN]
+* Security: Apps no longer request data from Microsoft 365 on behalf of a user whose WPO365 session has expired, also when the plugin's REST API has been freed from authentication. The user must sign in again. [LOGIN]
+* Security: Improved protection against cross-site request forgery (CSRF) and cross-site scripting (XSS) for the "Send to Azure" and "Reactivate" buttons, and bulk actions on the Users page and user profiles. Update WPO365 | LOGIN as well to secure the bulk action. [LOGIN, INTEGRATE, CUSTOMERS, SCIM (SYNC, INTRANET)]
+* Security: On a multisite network, only super administrators can view, resend or delete the network's mail log. [MAIL, PROFESSIONAL, INTEGRATE, CUSTOMERS (SYNC, INTRANET)]
+* Feature: A new custom login experience, "SSO + Sign in with Email", has been added under "Login Form Options" on the "Login / Logout" page. When enabled, users are first prompted to enter their email address. They are then redirected to Microsoft if "Intercept manual login attempts" is enabled or, when multiple Identity Providers are configured, if their email domain matches a configured Entra ID User Principal Name domain. Otherwise, users are prompted to enter their WordPress password. Check out the updated [feature documentation](https://www.wpo365.com/feature/configure-a-custom-login-page-and-hide-wp-login-php/). [ESSENTIALS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Feature: Track emails sent from WordPress using the new "Mail Log" page (WP Admin > WPO365 > Mail Log). View detailed information about each email and filter messages by "Not sent" or "Sent with errors". Email logging no longer requires a premium plugin. Refer to the updated [feature documentation](https://www.wpo365.com/feature/send-wordpress-emails-using-microsoft-graph/). [LOGIN, MAILER]
+* Feature: Premium plugins add advanced search, filtering, and sorting capabilities to the new Mail Log, along with support for bulk resending. Logged emails can also be previewed, edited, and manually resent. Resending an email that was already sent, or an edited copy, creates a new log entry, and automatic retries skip the original. The previous "Mail Log Viewer" in the WPO365 configuration is now deprecated. [MAIL, PROFESSIONAL, INTEGRATE, CUSTOMERS (SYNC, INTRANET)]
+* Feature: A new "Roles that can set audiences" setting on the plugin's "Roles + Access" page allows administrators to control which WordPress roles can manage audiences. Users without permission will no longer see the WPO365 Audiences meta box, and attempts to modify audiences through the REST API will be rejected. Administrators always retain permission. The [online tutorial](https://tutorials.wpo365.com/courses/ra-use-wpo365-audiences-to-restrict-gate-access-to-content/lessons/require-entra-aad-group-membership-to-view-content/) has been updated to reflect this improvement. [ROLES + ACCESS, PROFESSIONAL, INTEGRATE, CUSTOMERS (SYNC, INTRANET)]
+* Change: Apps added with the deprecated [pintra] shortcode, e.g. the Employee Directory and the Calendar, now request users, groups and calendars with the permissions of the signed-in user first. The website's own (application-level) permissions are only used when no access token can be obtained for the user and they're allowed for the endpoint. A Calendar that should always use the website's own permissions, e.g. to show a room or someone else's calendar to everyone, must be re-created under WP Admin > WPO365 > M365 Apps and configured for application-level access. [LOGIN]
+* Change: A health message now explains that, with multiple IdPs in wp-config.php, "Intercept manual login attempts" always uses the default IdP, and advises to list each User Principal Name domain under "domains" of its IdP instead. [LOGIN]
+* Improvement: Premium plugins no longer deactivate themselves when WPO365 | LOGIN is briefly unavailable, e.g. while plugins are being updated. Without it, a premium plugin now stays active, does nothing and shows a notice in the WordPress admin. WPO365 | MAIL works with WPO365 | LOGIN or WPO365 | MICROSOFT 365 GRAPH MAILER. WordPress 6.5 and later also treat WPO365 | LOGIN as a required plugin for all other premium plugins. [ANY PREMIUM]
+* Improvement: The mail log now shows an email as "Sent with errors" when an attachment or an invalid recipient was dropped. WordPress drops invalid recipients silently. [LOGIN, MAILER]
+* Fix: Apps that use the permissions of the signed-in user kept failing after Microsoft revoked the user's refresh token (e.g. after a password reset), even after signing out and in again. WPO365 now removes a refresh token that Microsoft rejects, so that signing in again restores access. [LOGIN]
+* Fix: Improved compatibility of the custom login page (/wpo/login) with security plugins. It now displays error messages from the login_errors filter and fires the login_init action, enabling features such as login lockouts. If needed, firing login_init can be disabled by enabling "Don't fire login_init action". [ESSENTIALS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Fix: Improved compatibility with Wordfence Login Security. Redirects to Microsoft or the logged-out page for deactivated users no longer trigger authentication errors. Additionally, WPO_ADMINS can now sign in locally using their email address when "Only WPO_ADMINS can sign in locally" is enabled. [LOGIN]
+* Fix: With WPO365 | MICROSOFT 365 GRAPH MAILER also active, WPO365 | LOGIN now always uses its own code instead of that plugin's possibly outdated copy. [LOGIN]
+* Fix: With multiple IdPs in wp-config.php, sending a user to the IdP for their User Principal Name domain now ignores upper / lower case and spaces in the IdP's "domains". [LOGIN]
+* Fix: Improved reliability when PKCE is enabled. Access token refreshes no longer require the PKCE code verifier, preventing failures in apps and email sending with delegated permissions. Also fixed an issue where simultaneous sign-ins could cause one authentication attempt to fail. [LOGIN, ESSENTIALS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
+* Fix: With plain or PATHINFO (/index.php/...) permalinks, signing in with Microsoft and the plugin self-test could end on an empty page, because WPO365 sent the browser to /wpo/sso/start, which some web servers (e.g. Apache, or IIS without URL Rewrite) don't pass to WordPress in that case. WPO365 now uses ?wpo_sso_start=1 instead. [LOGIN]
+* Fix: Creating or updating a WordPress user that's also sent to AAD B2C / Entra Ext. ID no longer fails on PHP 8 when custom user meta is passed as "meta" to wp_insert_user(). For a new user, the values in "meta" of the user meta that you mapped to Entra ID attributes are now also saved in WordPress. [CUSTOMERS]
+* Fix: Sending an existing user to AAD B2C / Entra Ext. ID no longer clears the user's Entra ID details (object ID, user principal name, tenant ID) saved in WordPress. [CUSTOMERS]
+* Fix: With AAD B2C or Entra External ID, creating or updating a WordPress user no longer fails on WordPress 5.0 to 5.7. Only WPO365 | CUSTOMERS, which offers "Create users in AAD B2C / Entra Ext. ID from WordPress", still loads that code, and it now requires WordPress 5.8 or later. [INTEGRATE, CUSTOMERS (SYNC, INTRANET)]
+* Fix: User provisioning (SCIM) from Entra ID no longer fails with "No Authorization header was found" when the web server passes the header name in lower case, e.g. over HTTP/2. [LOGIN, SCIM, INTEGRATE (INTRANET)]
 
 = v45.5 =
 
@@ -366,89 +404,6 @@ Also available [online](https://www.wpo365.com/change-log/).
 * Fix: The SSO bypass cookie (set by the plugin when SSO for the login page is enabled and the correct secret has been added to the login page URL) was being cleared immediately after being set under certain circumstances, preventing the bypass from working beyond the first page load. [ESSENTIALS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
 * Fix: If you have configured multiple Identity Providers, the plugin can now refresh access tokens for users who signed in using a non-default Identity Provider. [LOGIN]
 * This release updates the version numbers of all premium plugins to 44.0 to align with the core plugin WPO365 | LOGIN.
-
-= v43.4 =
-* Fix: Fixed an issue on WordPress Multisite installations where content embedded from another site could fail to render when WPO365 Audiences was enabled. [ROLES + ACCESS, PROFESSIONAL, CUSTOMERS, INTEGRATE (SYNC, INTRANET)]
-* Fix: Fixed an issue where a double forward slash inside a query string value (e.g. "https://" within a redirect_to parameter) could be incorrectly collapsed to a single slash while the plugin sanitized the current request URL, which could prevent users from signing in successfully. [LOGIN, MAILER]
-
-= v43.3 =
-* Security Fix: Strengthened verification of certain AJAX requests to help prevent unauthorized changes to plugin settings. [ALL]
-
-= v43.2 =
-* Fix: Fixed an issue that prevented externally triggered WPO365 User Synchronization jobs from starting via the public "?wpo365_sync_run" endpoint. [INTEGRATE, CUSTOMERS (SYNC, INTRANET)]
-* Fix: Removed support for the LiteSpeed-specific "Secure Download Mode" that relied on the X-LiteSpeed-Location header due to technical issues. [ESSENTIALS, PROFESSIONAL, INTEGRATE, CUSTOMERS (LOGIN+, SYNC, INTRANET)]
-* Fix: Added no-cache headers to responses generated by the custom endpoint that initiates single sign-on, helping prevent client-side caching issues that could result in "nonce not found" exceptions. [LOGIN]
-
-= v43.1 =
-* Fix: Fixed an issue that could prevent anonymous AJAX requests (admin-ajax.php) from working correctly on WordPress sites that configured WPO365 Intranet Mode. [LOGIN]
-* Fix: Administrators are now allowed to exclude site-relative paths that start with "/wp-admin". [LOGIN]
-
-= v43.0 =
-* BREAKING CHANGE: To address multiple vulnerabilities that could allow attackers to bypass WPO365 Intranet Mode, entries in the "Pages freed from authentication" list are now interpreted as server-relative paths. All entries must start with a forward slash (/) and are matched against the beginning of the requested URI path. Consult [this article](https://www.wpo365.com/article/strengthening-intranet-mode-security-important-changes-to-url-matching/) for details. [LOGIN, MAILER]
-* This release updates the version numbers of all premium plugins to 43.0 to align with the core plugin WPO365 | LOGIN. No functional changes were made to the premium plugins.
-
-= v42.11 =
-* Change: The plugin will no longer redirect AJAX and REST request to Microsoft but instead return a 401 Unauthorized message and terminate the connection. [LOGIN]
-* Improvement: A new hand-off mode can now be configured for protected Media Library downloads, helping improve performance and the delivery of large files. See [updated documentation](https://docs.wpo365.com/article/229-require-login-for-the-wordpress-media-folder) for details. [ESSENTIALS, PROFESSIONAL, CUSTOMERS, INTEGRATE (LOGIN+, SYNC, INTRANET)]
-* Fix: Fixed Teams silent authentication, which could fail when an internal redirect to the custom SSO endpoint interrupted the authentication response. [LOGIN]
-* Fix: The SCIM manager attribute is now returned as a complex object, in line with Entra ID expectations, to prevent provisioning errors. [SCIM, INTEGRATE, (INTRANET)]
-* Fix: Manager IDs received from Entra ID are now stored as user meta (with key "wpo365_manager_id"). When enabled, the user profile displays a link to view the corresponding WordPress manager. [SCIM, INTEGRATE (SYCN, INTRANET)]
-* Fix: the SCIM userName property's value is now sourced from Entra ID’s userPrincipalName (by default always stored as user meta with key "userPrincipalName"), replacing the WordPress username - used previously - to prevent mismatches and provisioning errors. [SCIM, INTEGRATE (INTRANET)]
-* Fix: Users deactivated in Entra ID and synchronized as inactive in WordPress are now correctly reactivated in WordPress when re-enabled in Entra ID. [SCIM, INTEGRATE (INTRANET)]
-* Fix: WPO365 Insights will now correctly log all updated user attributes when more than one is patched by the integration with Microsoft Entra ID's Application Provisioning Service. [SCIM, INTEGRATE (INTRANET)]
-* Fix: A reactivation button is now correctly displayed on the WordPress "Users" page when a user is deactivated and Entra ID Application Provisioning integration is enabled. [SCIM, INTEGRATE (INTRANET)]
-* Fix: The identity provider dropdown on the login page now consistently displays the default placeholder text when multiple providers are configured. [LOGIN]
-* Fix: Fixed broken and outdated links in the plugin wizard. [LOGIN, MAILER]
-
-= v42.10 =
-* Fix: Updated phpseclib to version 3.0.52 (was 3.0.43), which patches [CVE-2026-44167](https://app.opencve.io/cve/CVE-2026-44167). [LOGIN, MAILER]
-* Fix: Resolved an issue where WordPress 7 styles forced showing an unwanted border on the Toast element (for displaying embed-app errors) [LOGIN, APPS, INTEGRATE (INTRANET)]
-
-= v42.9 =
-* Fix: Fixed an issue where incorrect URL encoding caused query string parameters to be lost when redirecting users to their originally requested page. [LOGIN]
-* Fix: The plugin will now load modern JavaScript modules correctly on a subdomain-based WordPress Multisite installation, to avoid CORS related issues. [LOGIN]
-
-= v42.8 =
-* Fix: Improved the interim-login experience when a WordPress session expires. The plugin now detects this scenario earlier and ensures the “Session expired” prompt is shown. [LOGIN]
-
-= v42.7 =
-* Fix: Resolved an issue that prevented the plugin from forcing Single Sign-on for the login page when a custom authentication scenario WPO_AUTH_SCENARIO has been defined (in wp-config.php). [LOGIN]
-
-= v42.6 =
-* Fix: Resolved an issue that prevented the plugin for redirecting the user back to the URL they intended to navigate to, before WPO365 initialized SSO and sent the user to Microsoft to authenticate. [LOGIN]
-
-= v42.5 =
-* Fix: Resolved an issue that prevented Single Sign-On from starting when a custom authentication scenario WPO_AUTH_SCENARIO was defined (in wp-config.php) in combination with using client-side redirection to Microsoft (see option "Use client-side redirect on the plugin's "Login / logout" configuration page). [LOGIN]
-
-= v42.4 =
-* Fix: Resolved an issue that could prevent Single Sign-On from starting when the request URL was altered by plugins, reverse proxies, or subdirectory setups. [LOGIN]
-
-= v42.3 =
-* Fix: Resolved an issue that prevented Single Sign-On from starting when a custom authentication scenario WPO_AUTH_SCENARIO was defined (in wp-config.php). [LOGIN]
-
-= v42.2 =
-* Fix: To maintain compatibility with legacy premium Power BI embed-app configurations, the plugin now automatically converts specific string values into arrays when processing manually edited Token Request JSON. [LOGIN]
-* Fix: The body of the email sent when an (OpenID Connect) Application (Client) Secret is about to expire now includes the blog's name. [LOGIN]
-
-= v42.1 =
-* Improvement: Redirection to Microsoft for SSO now consistently routes through the plugin’s custom endpoint **/wpo/sso/start**. This allows administrators to **exclude a single endpoint from caching**, ensuring reliable nonce verification and preventing cache-related errors such as “Your login has been tampered with”. Read this [article](https://www.wpo365.com/news/improved-reliability-and-security-for-single-sign-on-sso/) to get a better understanding. [LOGIN, MAILER, ESSENTIALS, PROFESSIONAL, CUSTOMERS, INTEGRATE (LOGIN+, SYNC, INTRANET)]
-* Fix: Dynamic tokens such as "wp_user_email" in a custom Power BI token request JSON are once again properly resolved to their corresponding values. [APPS, INTEGRATE (INTRANET)]
-* Fix: Translation for the “Your login has been tampered with” error is now correctly resolved. [LOGIN, MAILER]
-
-= v42.0 =
-* Change: To improve and streamline the Microsoft Single Sign-On flow, authentication is now consistently initiated via the **/wpo/sso/start** endpoint (or **?wpo_sso_start=1** without permalinks), and all login buttons have been updated accordingly. See the [updated online documentation](https://www.wpo365.com/news/simplified-microsoft-single-sign-on/) for details. [LOGIN, MS GRAPH MAILER]
-* Improvement: You can now send emails from **alias addresses** when using Microsoft Graph, enabling more tailored and professional communication. Consult the [online documentation](https://docs.wpo365.com/article/231-send-from-an-alias-email-address) for details. [MAIL, PROFESSIONAL, INTEGRATE, CUSTOMERS (SYNC, INTRANET)]
-* Improvement: New you can configure the **SharePoint Library (premium) embed-app** to hide folders and enforce file downloads (instead of opening files in Microsoft 365). [APPS, INTEGRATE (INTRANET)]
-* Improvement: Completely refactored the **WPO365 User Synchronization** feature for improved reliability e.g. to eliminate caching issues with expired next-links and enhance logging for better diagnostics. [INTEGRATE (SYNC, INTRANET)]
-* Improvement: Users of the new automated embed-app configurator can now duplicate apps - allowing them to effectively create an embed-app template. [LOGIN, APPS, INTEGRATE (INTRANET)]
-* Fix: **Nonce** handling has been enhanced to prevent caching issues and ensure more secure authentication requests. [LOGIN, MS GRAPH MAILER]
-* Fix: Enhanced **Microsoft Teams** experience by updating to the latest Microsoft Teams JavaScript SDK. Also refactored existing support for embedded WordPress running in an iframe. [LOGIN]
-* Fix: **Media Folder protection** now supports query string variables for greater flexibility. Administrators using Apache should reinitialize the feature to apply the required .htaccess updates. [ESSENTIALS, PROFESSIONAL, CUSTOMERS, INTEGRATE (SYNC, INTRANET)]
-* Fix: Resolved a race condition in the automated embed-app configurator that could overwrite existing configuration and lead to permission-related issues. [LOGIN, APPS, INTEGRATE (INTRANET)]
-* Fix: Users of the new automated embed-app configurator are now asked to choose between embedding for their organization or for customers to ensure the correct permissions are applied - when applicable. [APPS, INTEGRATE (INTRANET)]
-* Fix: Users of the new automated embed-app configurator for Power BI are now able to configure XmlaPermissions (for Paginated Reports). [APPS, INTEGRATE (INTRANET)]
-* Fix: Resolved several issues affecting configurations with multiple Identity Providers. [ESSENTIALS, PROFESSIONAL, CUSTOMERS, INTEGRATE (LOGIN+, SYNC, INTRANET)]
-* Support for WordPress 7.0.
 
 = Older versions =
 

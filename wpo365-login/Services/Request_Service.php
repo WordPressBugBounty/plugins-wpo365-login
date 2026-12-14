@@ -132,11 +132,7 @@ if ( ! class_exists( '\Wpo\Services\Request_Service' ) ) {
 				return;
 			}
 
-			$authorization_code = $request->get_item( 'code' );
-
-			if ( ! empty( $authorization_code ) ) {
-				Access_Token_Service::save_authorization_code( $authorization_code );
-			}
+			// @since 46.0 An authorization code (and its PKCE code verifier) is no longer stored: Microsoft's codes expire after about a minute.
 
 			$access_tokens = $request->get_item( 'access_tokens' );
 
@@ -148,12 +144,6 @@ if ( ! class_exists( '\Wpo\Services\Request_Service' ) ) {
 
 			if ( ! empty( $refresh_token ) ) {
 				Access_Token_Service::save_refresh_token( $refresh_token );
-			}
-
-			$pkce_code_verifier = $request->get_item( 'pkce_code_verifier' );
-
-			if ( Options_Service::get_global_boolean_var( 'use_pkce' ) && class_exists( '\Wpo\Services\Pkce_Service' ) && ! empty( $pkce_code_verifier ) ) {
-				\Wpo\Services\Pkce_Service::save_personal_pkce_code_verifier( $pkce_code_verifier );
 			}
 
 			$idp_id = $request->get_item( 'idp_id' );

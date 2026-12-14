@@ -237,6 +237,32 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 			} elseif ( property_exists( $id_token, 'acr' ) ) {
 				$request->set_item( 'tfp', $id_token->acr );
 			}
+
+			/**
+			 * @since 46.0  A code posted with the ID token (Hybrid Flow) is only accepted when the ID token's c_hash claim
+			 *              proves it was issued with that ID token, and is then redeemed right away (see
+			 *              redeem_hybrid_code()). Otherwise the user is signed in without delegated access.
+			 */
+
+			$code = $request->get_item( 'code' );
+
+			if ( empty( $code ) ) {
+				return;
+			}
+
+			if ( ! self::code_matches_id_token( $code, $id_token ) ) {
+				$request->remove_item( 'code' );
+				Log_Service::write_log(
+					'WARN',
+					sprintf(
+						'%s -> Ignoring the authorization code that was posted with the ID token, because it does not match the ID token\'s c_hash claim. The user is signed in without access to Microsoft 365 on their behalf.',
+						__METHOD__
+					)
+				);
+				return;
+			}
+
+			self::redeem_hybrid_code();
 		}
 
 		/**
@@ -326,7 +352,7 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 			$request_service = Request_Service::get_instance();
 			$request         = $request_service->get_request( $GLOBALS['WPO_CONFIG']['request_id'] );
 
-			$code            = Access_Token_Service::get_authorization_code();
+			$code            = Access_Token_Service::take_authorization_code();
 			$mode            = $request->get_item( 'mode' );
 			$use_mail_config = $mode === 'mailAuthorize';
 
@@ -334,6 +360,9 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 				Log_Service::write_log( 'ERROR', sprintf( '%s -> Authorization code not found', __METHOD__ ) );
 				return;
 			}
+
+			// Lets Router_Service::route_openidconnect_code() recognize this sign-in response if it's posted again.
+			$request->set_item( 'auth_code_hash', md5( $code ) );
 
 			$multi_tenanted      = Options_Service::get_global_boolean_var( 'multi_tenanted' ) && ! $use_mail_config && ! Options_Service::get_global_boolean_var( 'use_b2c' );
 			$mail_multi_tenanted = Options_Service::get_global_boolean_var( 'mail_multi_tenanted' );
@@ -371,7 +400,7 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 			);
 
 			if ( Options_Service::get_global_boolean_var( 'use_pkce' ) && class_exists( '\Wpo\Services\Pkce_Service' ) ) {
-				$pkce_code_verifier = \Wpo\Services\Pkce_Service::get_personal_pkce_code_verifier();
+				$pkce_code_verifier = $request->get_item( 'pkce_code_verifier' );
 
 				if ( ! empty( $pkce_code_verifier ) ) {
 					$params['code_verifier'] = $pkce_code_verifier;
@@ -680,6 +709,8 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 		 * App ID URI (api://<domain>/<application id>) and whose issuer is https://sts.windows.net/<tenant id>/.
 		 *
 		 * @since   45.1
+		 * @since   46.0    The audience must equal the Application ID or the App ID URI that the administrator entered.
+		 *                  Any app registration can end its App ID URI with this website's Application ID.
 		 *
 		 * @param   object $claims
 		 *
@@ -703,26 +734,16 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 			}
 
 			$application_id = strtolower( WordPress_Helpers::trim( Options_Service::get_aad_option( 'application_id' ) ) );
+			$app_id_uri     = strtolower( WordPress_Helpers::trim( Options_Service::get_aad_option( 'teams_app_id_uri' ) ) );
+			$expected       = array_values( array_filter( array( $application_id, $app_id_uri ) ) );
 			$audiences      = isset( $claims->aud ) ? array_map( 'strtolower', array_filter( (array) $claims->aud, 'is_string' ) ) : array();
-			$app_id_uri_end = '/' . $application_id;
-			$audience_ok    = false;
 
-			foreach ( $audiences as $audience ) {
-
-				if (
-					$audience === $application_id ||
-					( strpos( $audience, 'api://' ) === 0 && substr( $audience, -strlen( $app_id_uri_end ) ) === $app_id_uri_end )
-				) {
-					$audience_ok = true;
-				}
-			}
-
-			if ( empty( $application_id ) || ! $audience_ok ) {
+			if ( empty( $application_id ) || count( array_intersect( $audiences, $expected ) ) === 0 ) {
 				return sprintf(
-					'The Microsoft Teams token that has been received for [%s] is intended for another audience [%s] (vs. your registered application [%s]).',
+					'Microsoft Teams could not sign in [%s] silently, because the token is meant for [%s] and this website only accepts [%s]. If this website signs users in inside Microsoft Teams, enter the Application ID URI of its app registration under WP Admin > WPO365 > <a href="#singleSignOn">Single Sign-on</a> > Teams Integration.',
 					$user_name,
 					esc_html( implode( ', ', $audiences ) ),
-					esc_html( $application_id )
+					esc_html( implode( ' or ', $expected ) )
 				);
 			}
 
@@ -824,6 +845,68 @@ if ( ! class_exists( '\Wpo\Services\Id_Token_Service' ) ) {
 			}
 
 			return '';
+		}
+
+		/**
+		 * Whether an authorization code was issued with the ID token it was posted with (OpenID Connect Core 1.0,
+		 * section 3.3.2.11): the c_hash claim is the base64url-encoded left half of the code's hash, with the hash
+		 * algorithm of the ID token's signature (RS256, see Jwt_Token_Service::validate_signature()). Public for the
+		 * plugin self-test (Test_Access_Tokens::test_access_token_hybrid_c_hash()).
+		 *
+		 * @since   46.0
+		 *
+		 * @param   string    $code     The authorization code as posted.
+		 * @param   \stdClass $id_token The verified claims of the ID token.
+		 *
+		 * @return  bool
+		 */
+		public static function code_matches_id_token( $code, $id_token ) {
+
+			if ( empty( $id_token->c_hash ) || ! is_string( $id_token->c_hash ) ) {
+				return false;
+			}
+
+			$c_hash = WordPress_Helpers::base64_url_encode( substr( hash( 'sha256', $code, true ), 0, 16 ) );
+
+			return hash_equals( $c_hash, $id_token->c_hash );
+		}
+
+		/**
+		 * Redeems the authorization code posted with the ID token (Hybrid Flow) right away. Microsoft's codes expire after
+		 * about a minute, so the code can't wait until an app first needs an access token. Requires a client secret;
+		 * without one, the code is discarded.
+		 *
+		 * @since   46.0
+		 *
+		 * @return  void
+		 */
+		private static function redeem_hybrid_code() {
+
+			if ( empty( Options_Service::get_aad_option( 'application_secret' ) ) ) {
+				Access_Token_Service::take_authorization_code();
+				Log_Service::write_log(
+					'WARN',
+					sprintf(
+						'%s -> WPO365 cannot use the authorization code it received with the ID token, because no client secret has been configured. Integration with Microsoft 365 on behalf of the signed-in user (e.g. apps that show SharePoint or OneDrive content with the user\'s own permissions) is only supported when a client secret has been configured on the plugin\'s Integration page. If you don\'t plan such an integration, you can ignore this warning.',
+						__METHOD__
+					)
+				);
+				return;
+			}
+
+			// The same scopes the authorization code flow asks for when it redeems the code at sign-in.
+			$access_token = Access_Token_Service::get_access_token( 'openid email profile' );
+
+			if ( is_wp_error( $access_token ) ) {
+				Log_Service::write_log(
+					'WARN',
+					sprintf(
+						'%s -> Could not redeem the authorization code received with the ID token, so the user is signed in without access to Microsoft 365 on their behalf [Error: %s]',
+						__METHOD__,
+						$access_token->get_error_message()
+					)
+				);
+			}
 		}
 	}
 }

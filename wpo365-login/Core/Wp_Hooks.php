@@ -66,6 +66,8 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 					add_action( 'wp_ajax_wpo365_try_migrate_mail_app_principal_info', '\Wpo\Services\Ajax_Service::try_migrate_mail_app_principal_info' );
 
 					// Graph mailer auditing
+					\Wpo\Pages\Mail_Log_Page::add_hooks();
+
 					if ( class_exists( '\Wpo\Mail\Mail_Db' ) ) {
 						add_action( 'wp_ajax_wpo365_get_mail_log', '\Wpo\Mail\Mail_Ajax_Service::get_mail_log' );
 						add_action( 'wp_ajax_wpo365_send_mail_again', '\Wpo\Mail\Mail_Ajax_Service::send_mail_again' );
@@ -73,6 +75,14 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 
 						if ( method_exists( '\Wpo\Mail\Mail_Ajax_Service', 'mail_auto_retry' ) ) {
 							add_action( 'wp_ajax_wpo365_mail_auto_retry', '\Wpo\Mail\Mail_Ajax_Service::mail_auto_retry' );
+						}
+
+						if ( method_exists( '\Wpo\Mail\Mail_Ajax_Service', 'get_mail_log_item' ) ) {
+							add_action( 'wp_ajax_wpo365_get_mail_log_item', '\Wpo\Mail\Mail_Ajax_Service::get_mail_log_item' );
+						}
+
+						if ( method_exists( '\Wpo\Mail\Mail_Ajax_Service', 'send_edited_mail' ) ) {
+							add_action( 'wp_ajax_wpo365_send_edited_mail', '\Wpo\Mail\Mail_Ajax_Service::send_edited_mail' );
 						}
 					}
 				}
@@ -108,6 +118,10 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 						add_filter( 'manage_users_custom_column', '\Wpo\Services\User_Reactivation_Service::render_users_sync_columns', 10, 3 );
 						add_filter( 'bulk_actions-users', '\Wpo\Services\User_Reactivation_Service::users_sync_bulk_actions', 10, 1 );
 						add_filter( 'handle_bulk_actions-users', '\Wpo\Services\User_Reactivation_Service::users_sync_bulk_actions_handler', 10, 3 );
+
+						if ( method_exists( '\Wpo\Services\User_Reactivation_Service', 'render_bulk_nonce_field' ) ) {
+							add_action( 'restrict_manage_users', '\Wpo\Services\User_Reactivation_Service::render_bulk_nonce_field', 10, 1 );
+						}
 					} elseif ( Options_Service::get_global_boolean_var( 'enable_user_sync' ) ) {
 
 						if ( method_exists( '\Wpo\Sync\SyncV2_Service', 'reactivate_user' ) ) {
@@ -162,6 +176,11 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				Compatibility_Helpers::check_outdated_media_folder_service();
 				Compatibility_Helpers::check_media_folder_without_premium();
 				Compatibility_Helpers::check_skip_nonce_verification();
+
+				// See check_media_folder_layout() above (an older MS GRAPH MAILER copy of Compatibility_Helpers).
+				if ( method_exists( '\Wpo\Core\Compatibility_Helpers', 'check_intercept_with_multiple_idps' ) ) {
+					Compatibility_Helpers::check_intercept_with_multiple_idps();
+				}
 
 				// Ensure WP Cron job to check for each registered application whether its secret will epxire soon is added.
 
@@ -277,6 +296,9 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 			add_action( 'init', 'Wpo\Core\Shortcode_Helpers::ensure_wpo365_redirect_script_sc' );
 			add_action( 'init', 'Wpo\Core\Shortcode_Helpers::ensure_sso_button_sc' );
 			add_action( 'init', 'Wpo\Core\Shortcode_Helpers::add_app_short_code' );
+
+			// Forget a post's recorded [pintra] Power BI configurations when it is saved; they are recorded again when it renders.
+			add_action( 'save_post', '\Wpo\Graph\Power_Bi_Embed_Requests::forget_recorded', 10, 1 );
 
 			// Wire up AJAX backend services
 			add_action( 'wp_ajax_get_tokencache', '\Wpo\Services\Ajax_Service::get_tokencache' );
@@ -456,16 +478,11 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				add_action( 'phpmailer_init', '\Wpo\Mail\Mailer::init', PHP_INT_MAX );
 				add_filter( 'wp_mail_from', '\Wpo\Mail\Mailer::mail_from', 10, 1 );
 
-				if ( Options_Service::get_global_boolean_var( 'mail_log' ) && method_exists( '\Wpo\Mail\Mail_Db', 'add_mail_log' ) ) {
-					add_filter( 'wp_mail', '\Wpo\Mail\Mail_Db::add_mail_log', 10, 1 );
-
-					if ( method_exists( '\Wpo\Mail\Mail_Db', 'on_wp_mail_failed' ) ) {
-						add_action( 'wp_mail_failed', '\Wpo\Mail\Mail_Db::on_wp_mail_failed', 10, 1 );
-					}
-
-					if ( method_exists( '\Wpo\Mail\Mail_Db', 'on_wp_mail_succeeded' ) ) {
-						add_action( 'wp_mail_succeeded', '\Wpo\Mail\Mail_Db::on_wp_mail_succeeded', 10, 0 );
-					}
+				// Free since 46.0; Mail_Log takes the place of the premium Mail_Db's logging.
+				if ( Options_Service::get_global_boolean_var( 'mail_log' ) ) {
+					add_filter( 'wp_mail', '\Wpo\Mail\Mail_Log::add_mail_log', 10, 1 );
+					add_action( 'wp_mail_failed', '\Wpo\Mail\Mail_Log::on_wp_mail_failed', 10, 1 );
+					add_action( 'wp_mail_succeeded', '\Wpo\Mail\Mail_Log::on_wp_mail_succeeded', 10, 0 );
 				}
 
 				if ( Options_Service::get_global_boolean_var( 'mail_throttling_enabled' ) && method_exists( '\Wpo\Mail\Mail_Db', 'check_message_rate_limit' ) ) {
@@ -591,8 +608,8 @@ if ( ! class_exists( '\Wpo\Core\Wp_Hooks' ) ) {
 				add_action( 'clear_auth_cookie', '\Wpo\Services\Teams_Token_Service::clear_token', 10, 0 );
 			}
 
-			// Must be added before the next wp_logout hook
-			add_action( 'wp_logout', '\Wpo\Services\Authentication_Service::destroy_session', 1, 0 );
+			// Must be added before the next wp_logout hook. Since WP 5.5, wp_logout passes the ID of the user who signed out.
+			add_action( 'wp_logout', '\Wpo\Services\Authentication_Service::destroy_session', 1, 1 );
 
 			if ( class_exists( '\Wpo\Services\Logout_Service' ) ) {
 				add_action( 'wp_logout', '\Wpo\Services\Logout_Service::logout_O365', 1, 1 );

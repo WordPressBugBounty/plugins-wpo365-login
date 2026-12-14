@@ -6,6 +6,7 @@ namespace Wpo\Services;
 defined( 'ABSPATH' ) || die();
 
 use WP_Error;
+use Wpo\Core\Url_Helpers;
 use Wpo\Core\WordPress_Helpers;
 use Wpo\Services\Options_Service;
 use Wpo\Services\Log_Service;
@@ -32,7 +33,7 @@ if ( ! class_exists( '\Wpo\Services\Rest_Authentication_Service_Cookies' ) ) {
 				return null;
 			}
 
-			$headers = array_change_key_case( getallheaders() );
+			$nonce = Url_Helpers::get_request_header( 'x-wp-nonce' );
 
 			foreach ( $wp_rest_cookies_protected_endpoints as $wp_rest_cookies_protected_endpoint ) {
 
@@ -55,7 +56,7 @@ if ( ! class_exists( '\Wpo\Services\Rest_Authentication_Service_Cookies' ) ) {
 					Log_Service::write_log( 'DEBUG', __METHOD__ . '-> The following WordPress REST API cookies endpoint configuration will be applied [' . print_r( $wp_rest_cookies_protected_endpoint, true ) . ']' ); // phpcs:ignore
 
 					// Check if X-WP-Nonce header is present
-					if ( empty( $headers['x-wp-nonce'] ) ) {
+					if ( empty( $nonce ) ) {
 						Log_Service::write_log( 'WARN', __METHOD__ . ' -> X-WP-NONCE header missing [apache or mod_security may have removed it]' );
 
 						return new WP_Error(
@@ -65,7 +66,7 @@ if ( ! class_exists( '\Wpo\Services\Rest_Authentication_Service_Cookies' ) ) {
 						);
 					}
 
-					if ( ! wp_verify_nonce( $headers['x-wp-nonce'], 'wp_rest' ) ) {
+					if ( ! wp_verify_nonce( $nonce, 'wp_rest' ) ) {
 						Log_Service::write_log( 'WARN', __METHOD__ . ' Validation of the X-WP-NONCE header failed' );
 
 						return new WP_Error(
